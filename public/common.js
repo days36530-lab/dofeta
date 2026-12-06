@@ -5,7 +5,18 @@
   try { document.cookie = "uid=" + id + "; Path=/; Max-Age=31536000; SameSite=Lax"; } catch (e) {}
   const nativeFetch = window.fetch;
   window.fetch = function (u, o = {}) {
-    o = { ...o, headers: { ...(o.headers || {}), "X-User-Id": id } };
+    let isAnonymousSurvey = false;
+    try {
+      const requestUrl = new URL(typeof u === "string" ? u : u instanceof URL ? u.href : u.url, location.href);
+      isAnonymousSurvey = requestUrl.origin === location.origin && requestUrl.pathname === "/api/survey";
+    } catch (e) {}
+    const headers = { ...(o.headers || {}) };
+    if (isAnonymousSurvey) {
+      for (const key of Object.keys(headers)) if (key.toLowerCase() === "x-user-id") delete headers[key];
+    } else {
+      headers["X-User-Id"] = id;
+    }
+    o = { ...o, headers };
     return nativeFetch.call(this, u, o).then(r => {
       if (r.status === 403) r.clone().json().then(j => { if (j && j.banned) blocked(j.reason); }).catch(() => {});
       return r;

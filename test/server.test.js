@@ -322,6 +322,83 @@ test('marketplace catalog supports server-side search, filters, sorting, paginat
   assert.equal('sellerUserId' in publicProduct, false);
 });
 
+test('anonymous survey validates answers, drops identifiers and Other text, limits requests, and exposes admin aggregates', async () => {
+  const postSurvey = payload => fetch(srv.base + '/api/survey', {
+    method: 'POST',
+    headers: {
+      Origin: srv.base,
+      'Content-Type': 'application/json',
+      'X-User-Id': A,
+      'User-Agent': 'survey-test-agent'
+    },
+    body: JSON.stringify(payload)
+  });
+  const answer = {
+    role: 'other',
+    goals: ['browse'],
+    experience: 'none',
+    userId: 'private-user-id',
+    ip: '192.0.2.1',
+    otherText: 'Private description https://private.example'
+  };
+  assert.equal((await postSurvey(answer)).status, 201);
+  assert.equal((await postSurvey({ ...answer, role: 'administrator' })).status, 400);
+  assert.equal((await postSurvey({
+    role: 'founder', organization: 'small',
+    industries: ['it', 'manufacturing', 'retail', 'media'],
+    goals: ['site'], experience: 'basic'
+  })).status, 400);
+  assert.equal((await postSurvey({ ...answer, padding: 'x'.repeat(3000) })).status, 400);
+  for (let i = 0; i < 6; i++) assert.equal((await postSurvey(answer)).status, 201);
+  assert.equal((await postSurvey(answer)).status, 429);
+
+  const statsPath = path.join(srv.dataDir, 'survey-stats.json');
+  const storedText = fs.readFileSync(statsPath, 'utf8');
+  assert.doesNotMatch(storedText, /private-user-id|192\.0\.2\.1|survey-test-agent|Private description|private\.example/);
+  const days = JSON.parse(storedText);
+  assert.equal(days.length, 1);
+  assert.equal(days[0].roles.other, 7);
+  assert.deepEqual(Object.keys(days[0]).sort(), ['date', 'experience', 'goals', 'industries', 'organizations', 'roles']);
+  assert.match(days[0].date, /^\d{4}-\d{2}-\d{2}$/);
+
+  assert.equal((await fetch(srv.adminBase + '/api/admin/survey')).status, 401);
+  const password = fs.readFileSync(path.join(srv.dataDir, '.admin-password'), 'utf8').trim();
+  const login = await fetch(srv.adminBase + '/api/admin/login', {
+    method: 'POST',
+    headers: { Origin: srv.adminBase, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const today = new Date().toISOString().slice(0, 10);
+  const report = await fetch(`${srv.adminBase}/api/admin/survey?from=${today}&to=${today}`, { headers: { cookie } });
+  assert.equal(report.status, 200);
+  assert.equal((await report.json()).days[0].roles.other, 7);
+  assert.equal((await fetch(srv.adminBase + '/api/admin/survey?from=2026-99-99', { headers: { cookie } })).status, 400);
+});
+
+test('catalog accepts whitelisted product and project tags and rejects unsupported tags', async () => {
+  const product = await api(srv, A, 'POST', '/api/products/tagged-product', {
+    n: 'Sewing template', d: 'Clothing storefront', pr: 1, l: 'HTML', o: 'Mira', tags: ['manufacturing', 'template']
+  });
+  assert.equal(product.status, 200);
+  const searched = await (await fetch(srv.base + '/api/products?q=manufacturing')).json();
+  assert.equal(searched.projects.some(item => item.id === 'tagged-product'), true);
+  assert.deepEqual(searched.projects.find(item => item.id === 'tagged-product').tags, ['manufacturing', 'template']);
+  assert.equal((await api(srv, A, 'POST', '/api/products/bad-tag', {
+    n: 'Bad tags', pr: 1, o: 'Mira', tags: ['unknown']
+  })).status, 400);
+
+  const projectResponse = await api(srv, A, 'POST', '/api/projects/tagged-project', {
+    name: 'Tagged project', desc: 'Project', price: 0, entry: 'index.html',
+    files: [{ path: 'index.html', type: 'text', content: '<h1>Project</h1>' }],
+    tags: ['tool', 'template'], editKey: 'k'.repeat(40)
+  });
+  assert.equal(projectResponse.status, 200);
+  const publicProject = await (await fetch(srv.base + '/api/products/project-tagged-project')).json();
+  assert.deepEqual(publicProject.tags, ['tool', 'template']);
+});
+
 test('production start without ADMIN_PASSWORD is refused', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dofeta-prod-'));
   const child = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, NODE_ENV: 'production', ADMIN_PASSWORD: '', ADMIN_PASSWORD_HASH: '', DATA_DIR: dataDir, PORT: String(await freePort()), ADMIN_PORT: String(await freePort()) }, stdio: ['ignore', 'pipe', 'pipe'] });

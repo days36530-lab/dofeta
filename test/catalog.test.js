@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterCatalog } from '../src/lib/catalog.js';
+import { filterCatalog, normalizeCatalogTags } from '../src/lib/catalog.js';
 
 const products = [
   { id: 'a', n: 'Node Starter', d: 'API template', o: 'Mira', l: 'Node.js', pr: 20, at: 100 },
@@ -60,4 +60,12 @@ test('catalog category facets omit the fallback category assigned to editor proj
     { id: 'project-1', sourceType: 'project', l: 'HTML / CSS / JS', n: 'Published project' }
   ]);
   assert.deepEqual(result.categories, ['Node.js']);
+});
+
+test('catalog searches optional tags and validates them against the supported set', () => {
+  const tagged = { id: 'tagged', n: 'Clothing', d: 'Store', tags: ['manufacturing', 'template'] };
+  assert.deepEqual(filterCatalog([tagged], { q: 'manufacturing' }).items, [tagged]);
+  assert.deepEqual(normalizeCatalogTags(['manufacturing', 'template', 'manufacturing']), ['manufacturing', 'template']);
+  assert.equal(normalizeCatalogTags(['unknown']), null);
+  assert.equal(normalizeCatalogTags(Array(7).fill('template')), null);
 });

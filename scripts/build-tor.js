@@ -15,6 +15,7 @@ fs.mkdirSync(path.join(out, 'pages'), { recursive: true });
 
 const appCss = read('assets/css/app.css');
 const uiCss = read('assets/css/dofeta-ui.css');
+const surveyCss = read('assets/css/survey.css');
 const commonJs = read('common.js');
 const authJs = read('assets/js/auth.js');
 const runJs = read('assets/js/dofeta-run.js');
@@ -24,6 +25,9 @@ const projectVfsJs = read('assets/js/project-vfs.js');
 const projectZipJs = read('assets/js/project-zip.js');
 const projectRunnerJs = read('assets/js/project-runner.js');
 const starterTemplateJs = read('assets/js/starter-template.js');
+const profileJs = read('assets/js/profile.js');
+const surveyJs = read('assets/js/survey.js');
+const businessTemplatesJs = read('assets/js/business-templates.js');
 // app.js — ES-модуль; в Tor Browser (Safer) модули часто не запускаются, поэтому вставляем как обычный скрипт.
 const appJs = read('assets/js/app.js').replace(/^export\s+/gm, '');
 
@@ -65,10 +69,14 @@ function build(file, outFile, depth) {
   h = h.replace(/<script src="(?:\.\.\/)?assets\/js\/project-runner\.js"><\/script>/, () => scriptTag(projectRunnerJs));
   h = h.replace(/<script src="(?:\.\.\/)?assets\/js\/auth\.js"><\/script>/, () => scriptTag(authJs));
   h = h.replace(/<script src="(?:\.\.\/)?assets\/js\/starter-template\.js"><\/script>/, () => scriptTag(starterTemplateJs));
+  h = h.replace(/<script src="(?:\.\.\/)?assets\/js\/profile\.js"><\/script>/, () => scriptTag(profileJs));
+  h = h.replace(/<script src="(?:\.\.\/)?assets\/js\/survey\.js"><\/script>/, () => scriptTag(surveyJs));
+  h = h.replace(/<script src="(?:\.\.\/)?assets\/js\/business-templates\.js"><\/script>/, () => scriptTag(businessTemplatesJs));
   h = h.replace(/<script src="(?:\.\.\/|\/)?assets\/js\/device\.js"><\/script>/, () => scriptTag(deviceJs));
   h = h.replace(/<script src="(?:\.\.\/|\/)?assets\/js\/ui\.js"><\/script>/, () => scriptTag(uiJs));
   // внешний CSS -> inline
   h = h.replace(/<link rel="stylesheet" href="[^"]*dofeta-ui\.css">/, () => `<style>${uiCss}${TOR_CSS}</style>`);
+  h = h.replace(/<link rel="stylesheet" href="(?:\.\.\/)?assets\/css\/survey\.css">/, () => `<style>${surveyCss}</style>`);
   h = h.replace(/<link rel="stylesheet" href="\/assets\/css\/app\.css">/, () => `<style>${appCss}${TOR_CSS}</style>`);
   // ES-модуль -> обычный скрипт
   h = h.replace(/<script type="module">import\{[^}]*\}from'\/assets\/js\/app\.js';/, () => scriptTag(`${UUID}\n${fixCompat(appJs)}\n`));

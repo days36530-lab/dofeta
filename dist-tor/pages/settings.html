@@ -26,6 +26,7 @@ h1,h2{letter-spacing:-.03em;line-height:1.1}h2{font-size:26px;margin:8px 0 14px}
 .row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .m{color:var(--m);font-size:13px}.pr{font-weight:800;color:var(--g);background:color-mix(in srgb,var(--g) 13%,transparent);padding:3px 11px;border-radius:99px}
 .tag{font-size:12px;font-weight:600;border:1px solid var(--b);border-radius:99px;padding:2px 10px;color:var(--m);background:var(--bg)}
+.tag-picker{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;padding:12px;border:1px solid var(--b);border-radius:12px}.tag-picker legend{padding:0 6px;font-weight:700}.tag-picker label{display:flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--b);border-radius:99px;color:var(--m);font-size:13px}.tag-picker input{width:auto;margin:0;accent-color:var(--a)}
 .note,.warn{background:var(--s);border:1px solid var(--b);border-left:4px solid var(--a);padding:10px 14px;border-radius:12px;font-size:13px;margin:12px 0}.warn{border-left-color:var(--r)}
 input,select,textarea{width:100%;padding:10px 13px;border:1px solid var(--b);border-radius:12px;background:var(--s);color:var(--t);font:inherit;transition:border-color .2s,box-shadow .2s}
 input:focus,select:focus,textarea:focus{outline:0;border-color:var(--a);box-shadow:0 0 0 4px color-mix(in srgb,var(--a) 18%,transparent)}
@@ -153,4 +154,597 @@ const cnt=k=>{const a=ls.json(k);return Array.isArray(a)?a.length:0};
 function kv(){$('#kv').innerHTML=[['Товаров в корзине',cnt('c')],['В избранном',cnt('favorites')],['Локальных проектов',cnt('lab')]].map(x=>`<div><span class="m">${x[0]}</span><b>${x[1]}</b></div>`).join('')}kv();
 document.querySelectorAll('[data-clr]').forEach(b=>b.onclick=()=>{if(confirm('Очистить? Действие нельзя отменить.')){ls.del(b.dataset.clr);kv()}});
 $('#exp').onclick=()=>{const d={name:ls.get('nm',''),cart:ls.json('c'),favorites:ls.json('favorites'),localProjects:ls.json('lab')};const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));a.download='dofeta-backup.json';document.body.append(a);a.click();a.remove()};
-api('/api/health').then(x=>$('#health').innerHTML=[['Статус',x.status],['Версия',x.version],['Адрес',location.origin]].map(y=>`<div><span class="m">${y[0]}</span><b>${esc(y[1])}</b></div>`).join('')).catch(e=>$('#health').innerHTML=`<div class="note">${esc(e.message)}</div>`);</script></body></html>
+api('/api/health').then(x=>$('#health').innerHTML=[['Статус',x.status],['Версия',x.version],['Адрес',location.origin]].map(y=>`<div><span class="m">${y[0]}</span><b>${esc(y[1])}</b></div>`).join('')).catch(e=>$('#health').innerHTML=`<div class="note">${esc(e.message)}</div>`);</script><style>.survey-overlay[hidden],.survey-status[hidden]{display:none}
+.survey-overlay{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:16px;background:rgba(8,10,18,.72);backdrop-filter:blur(8px)}
+.survey-dialog{position:relative;width:min(760px,100%);max-height:min(90vh,900px);overflow:auto;padding:clamp(20px,4vw,36px);border:1px solid var(--b);border-radius:24px;background:var(--bg);color:var(--t);box-shadow:0 24px 90px #0008}
+.survey-dialog h2{max-width:22ch;margin:12px 42px 18px 0;font-size:clamp(24px,4vw,34px);line-height:1.15}
+.survey-close{position:absolute;top:14px;right:16px;width:42px;height:42px;border:1px solid var(--b);border-radius:50%;background:var(--s);color:var(--t);font-size:26px;cursor:pointer}
+.survey-kicker{font-size:13px;font-weight:700;color:var(--a)}
+.survey-progress{height:7px;margin:10px 0 24px;border-radius:20px;background:var(--b);overflow:hidden}
+.survey-progress span{display:block;height:100%;border-radius:inherit;background:var(--grad);transition:width .2s}
+.survey-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.survey-option{display:flex;align-items:center;gap:12px;min-height:60px;padding:12px;border:1px solid var(--b);border-radius:15px;background:var(--s);cursor:pointer;line-height:1.35}
+.survey-option:hover,.survey-option.selected{border-color:var(--a);background:var(--s)}
+.survey-option input{width:18px;height:18px;flex:0 0 auto;margin:0;accent-color:var(--a)}
+.survey-option-icon{font-size:22px}
+.survey-other{display:block;margin-top:12px;font-weight:700}
+.survey-other input{margin-top:7px}
+.survey-other small{display:block;margin-top:4px;color:var(--m);font-weight:400}
+.survey-error{min-height:1.4em;margin:8px 0 0;color:var(--r);font-size:13px}
+.survey-followup{margin:18px 0 0;padding:14px;border:1px solid var(--b);border-radius:15px}
+.survey-followup legend{padding:0 5px;font-weight:700}
+.survey-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:22px}
+.survey-actions [data-action=back]{margin-right:auto}
+.survey-final{text-align:center}
+.survey-final-icon{display:grid;place-items:center;width:58px;height:58px;margin:0 auto 12px;border-radius:50%;background:var(--s);color:var(--g);font-size:30px;font-weight:800}
+.survey-final h2{max-width:none;margin:10px 0}
+.survey-final ul{display:inline-block;text-align:left;color:var(--m)}
+.survey-consent{display:flex;align-items:flex-start;gap:10px;max-width:520px;margin:18px auto 8px;padding:14px;border:1px solid var(--b);border-radius:14px;text-align:left;cursor:pointer}
+.survey-consent input{width:18px;height:18px;flex:0 0 auto;margin:2px 0 0;accent-color:var(--a)}
+.survey-privacy{max-width:520px;margin:8px auto;color:var(--m);font-size:12px}
+.survey-status{position:fixed;right:16px;bottom:16px;z-index:21;max-width:min(420px,calc(100vw - 32px));padding:12px 16px;border:1px solid var(--b);border-radius:14px;background:var(--s);color:var(--t);box-shadow:var(--sh)}
+body.survey-open{overflow:hidden}
+@media(max-width:600px){.survey-overlay{padding:8px}.survey-dialog{max-height:94vh;padding:20px 16px;border-radius:18px}.survey-options{grid-template-columns:1fr}.survey-option{min-height:52px}.survey-actions{display:grid;grid-template-columns:1fr 1fr}.survey-actions [data-action=back]{margin-right:0}.survey-actions [data-action=finish],.survey-actions [data-action=next]{grid-column:1/-1;grid-row:1}.survey-actions [data-action=skip]{grid-column:2;grid-row:2}.survey-actions [data-action=back]{grid-column:1;grid-row:2}}
+@media(prefers-reduced-motion:reduce){.survey-progress span{transition:none}}
+</style><script>(() => {
+  const QUESTIONS = [
+    {
+      id: 'role',
+      title: 'Кто вы?',
+      type: 'single',
+      options: [
+        { value: 'developer', icon: '👨‍💻', label: 'Программист / разработчик' },
+        { value: 'founder', icon: '🚀', label: 'Основатель или владелец бизнеса' },
+        { value: 'employee', icon: '💼', label: 'Сотрудник компании' },
+        { value: 'worker', icon: '🏭', label: 'Работник производства' },
+        { value: 'freelancer', icon: '🧰', label: 'Фрилансер / самозанятый' },
+        { value: 'student', icon: '🎓', label: 'Студент / учусь' },
+        { value: 'user', icon: '👤', label: 'Обычный пользователь, просто смотрю' },
+        { value: 'other', icon: '✏️', label: 'Другое', textField: 'roleOther' }
+      ]
+    },
+    {
+      id: 'organization',
+      title: 'Есть ли у вас компания или организация?',
+      type: 'single',
+      options: [
+        { value: 'individual', icon: '👤', label: 'Частное лицо / ИП / самозанятый' },
+        { value: 'small', icon: '🏪', label: 'Небольшая компания (до 50 человек)' },
+        { value: 'medium', icon: '🏢', label: 'Средняя или крупная компания' },
+        { value: 'startup', icon: '🚀', label: 'Стартап' },
+        { value: 'public', icon: '🏛️', label: 'Государственная организация' },
+        { value: 'nonprofit', icon: '🤝', label: 'Некоммерческая организация' },
+        { value: 'none', icon: '➖', label: 'У меня нет компании' }
+      ]
+    },
+    {
+      id: 'industries',
+      title: 'Чем занимается компания?',
+      type: 'multiple',
+      max: 3,
+      options: [
+        { value: 'it', icon: '💻', label: 'IT и софт' },
+        { value: 'manufacturing', icon: '🏭', label: 'Производство' },
+        { value: 'retail', icon: '🛍️', label: 'Торговля и магазины' },
+        { value: 'services', icon: '🛠️', label: 'Услуги' },
+        { value: 'construction', icon: '🏗️', label: 'Строительство и недвижимость' },
+        { value: 'logistics', icon: '🚚', label: 'Транспорт и логистика' },
+        { value: 'education', icon: '📚', label: 'Образование' },
+        { value: 'media', icon: '🎨', label: 'Дизайн, медиа, творчество' },
+        { value: 'finance', icon: '📊', label: 'Финансы и бухгалтерия' },
+        { value: 'agro', icon: '🌱', label: 'Сельское хозяйство и еда' },
+        { value: 'other', icon: '✏️', label: 'Другое', textField: 'industryOther' }
+      ],
+      followUp: {
+        id: 'manufacturingDetail',
+        title: 'Что ближе к вашему производству? (необязательно)',
+        type: 'multiple',
+        options: [
+          { value: 'sewing', label: 'Шьём одежду' },
+          { value: 'furniture', label: 'Мебель' },
+          { value: 'metal', label: 'Металл и станки' },
+          { value: 'food', label: 'Пищевое производство' },
+          { value: 'other', label: 'Другое' }
+        ]
+      }
+    },
+    {
+      id: 'goals',
+      title: 'Зачем вы здесь?',
+      type: 'multiple',
+      max: 2,
+      options: [
+        { value: 'buy', icon: '🔎', label: 'Найти готовое решение или шаблон' },
+        { value: 'sell', icon: '📦', label: 'Продавать свои проекты' },
+        { value: 'hire', icon: '🧑‍💻', label: 'Найти разработчика' },
+        { value: 'learn', icon: '📖', label: 'Учиться на примерах кода' },
+        { value: 'site', icon: '🌐', label: 'Сделать сайт для бизнеса' },
+        { value: 'browse', icon: '👀', label: 'Просто посмотреть' }
+      ]
+    },
+    {
+      id: 'experience',
+      title: 'Как вы знакомы с программированием?',
+      type: 'single',
+      options: [
+        { value: 'none', icon: '🌱', label: 'Никак' },
+        { value: 'basic', icon: '🪴', label: 'Немного' },
+        { value: 'good', icon: '🧩', label: 'Уверенно' },
+        { value: 'pro', icon: '⚙️', label: 'Профессионально' }
+      ]
+    }
+  ];
+  const ROLE_OPTIONS = QUESTIONS[0].options;
+  const ORG_OPTIONS = QUESTIONS[1].options;
+  const INDUSTRY_OPTIONS = QUESTIONS[2].options;
+  const GOAL_OPTIONS = QUESTIONS[3].options;
+  const EXPERIENCE_OPTIONS = QUESTIONS[4].options;
+  const ORG_ROLES = new Set(['founder', 'employee', 'worker', 'freelancer']);
+  const DETAILS = new Set(['sewing', 'furniture', 'metal', 'food', 'other']);
+  const TAG_OPTIONS = [
+    { value: 'it', label: 'IT и софт' },
+    { value: 'manufacturing', label: 'Производство' },
+    { value: 'retail', label: 'Торговля' },
+    { value: 'services', label: 'Услуги' },
+    { value: 'construction', label: 'Строительство' },
+    { value: 'logistics', label: 'Логистика' },
+    { value: 'education', label: 'Образование' },
+    { value: 'media', label: 'Дизайн и медиа' },
+    { value: 'finance', label: 'Финансы' },
+    { value: 'agro', label: 'Сельское хозяйство' },
+    { value: 'template', label: 'Шаблон' },
+    { value: 'tool', label: 'Инструмент' },
+    { value: 'learning', label: 'Обучение' }
+  ];
+  const VALID_TAGS = new Set(TAG_OPTIONS.map(item => item.value));
+  const ROLE_LABELS = new Map(ROLE_OPTIONS.map(item => [item.value, item.label]));
+  const INDUSTRY_LABELS = new Map(INDUSTRY_OPTIONS.map(item => [item.value, item.label]));
+  const TEXT_FIELDS = new Set(['roleOther', 'industryOther']);
+
+  function getVisibleSteps(answers = {}) {
+    if (!answers || typeof answers !== 'object' || Array.isArray(answers)) answers = {};
+    if (!answers.role) return ['role', 'organization', 'industries', 'goals', 'experience'];
+    const steps = ['role'];
+    if (ORG_ROLES.has(answers.role)) {
+      steps.push('organization');
+      if (answers.organization && answers.organization !== 'none') steps.push('industries');
+    }
+    steps.push('goals');
+    if (answers.role && answers.role !== 'developer') steps.push('experience');
+    return steps;
+  }
+
+  function safeOtherText(value) {
+    if (typeof value !== 'string') return false;
+    const text = value.trim();
+    if (text.length > 40 || /https?:\/\/|www\.|\b[a-z0-9][a-z0-9.-]*\.(?:com|net|org|ru|io|me|xyz|info|dev|app|рф)\b|[\w.+-]+@|(?:\+?\d[\s().-]*){7,}/i.test(text)) return false;
+    return !/[\u0000-\u001f\u007f]/.test(text);
+  }
+
+  function validateAnswers(answers = {}) {
+    const errors = [];
+    if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return { valid: false, errors: ['ANSWERS_INVALID'] };
+    const roleValues = new Set(ROLE_OPTIONS.map(item => item.value));
+    const orgValues = new Set(ORG_OPTIONS.map(item => item.value));
+    const industryValues = new Set(INDUSTRY_OPTIONS.map(item => item.value));
+    const goalValues = new Set(GOAL_OPTIONS.map(item => item.value));
+    const experienceValues = new Set(EXPERIENCE_OPTIONS.map(item => item.value));
+    if (!roleValues.has(answers.role)) errors.push('ROLE_INVALID');
+    for (const field of TEXT_FIELDS) if (answers[field] !== undefined && answers[field] !== '' && !safeOtherText(answers[field])) errors.push(`${field.toUpperCase()}_INVALID`);
+    if (ORG_ROLES.has(answers.role)) {
+      if (!orgValues.has(answers.organization)) errors.push('ORGANIZATION_INVALID');
+      if (answers.organization !== 'none') {
+        if (!Array.isArray(answers.industries) || answers.industries.length > 3 || answers.industries.some(value => !industryValues.has(value))) errors.push('INDUSTRIES_INVALID');
+      } else if (Array.isArray(answers.industries) && answers.industries.length) errors.push('INDUSTRIES_NOT_APPLICABLE');
+    } else if (answers.organization !== undefined || (Array.isArray(answers.industries) && answers.industries.length)) {
+      errors.push('ORGANIZATION_NOT_APPLICABLE');
+    }
+    if (Array.isArray(answers.industries) && new Set(answers.industries).size !== answers.industries.length) errors.push('INDUSTRIES_DUPLICATE');
+    if (!Array.isArray(answers.goals) || answers.goals.length < 1 || answers.goals.length > 2 || answers.goals.some(value => !goalValues.has(value))) errors.push('GOALS_INVALID');
+    if (Array.isArray(answers.goals) && new Set(answers.goals).size !== answers.goals.length) errors.push('GOALS_DUPLICATE');
+    if (answers.role !== 'developer' && !experienceValues.has(answers.experience)) errors.push('EXPERIENCE_INVALID');
+    if (answers.experience !== undefined && !experienceValues.has(answers.experience)) errors.push('EXPERIENCE_INVALID');
+    if (answers.manufacturingDetail !== undefined) {
+      if (!Array.isArray(answers.manufacturingDetail) || answers.manufacturingDetail.length > 5 || answers.manufacturingDetail.some(value => !DETAILS.has(value))) errors.push('MANUFACTURING_DETAIL_INVALID');
+      if (!(Array.isArray(answers.industries) && answers.industries.includes('manufacturing'))) errors.push('MANUFACTURING_DETAIL_NOT_APPLICABLE');
+    }
+    return { valid: errors.length === 0, errors };
+  }
+
+  function sanitizeAnswers(answers = {}) {
+    const validation = validateAnswers(answers);
+    if (!validation.valid) return null;
+    const clean = { role: answers.role, goals: [...answers.goals] };
+    if (ORG_ROLES.has(answers.role)) {
+      clean.organization = answers.organization;
+      clean.industries = Array.isArray(answers.industries) ? [...answers.industries] : [];
+    }
+    if (answers.role !== 'developer') clean.experience = answers.experience;
+    for (const field of TEXT_FIELDS) if (typeof answers[field] === 'string') clean[field] = answers[field].trim().slice(0, 40);
+    if (Array.isArray(answers.manufacturingDetail)) clean.manufacturingDetail = [...answers.manufacturingDetail];
+    return clean;
+  }
+
+  function surveyPayload(answers = {}) {
+    const clean = sanitizeAnswers(answers);
+    if (!clean) return null;
+    const payload = { role: clean.role, goals: clean.goals };
+    if (clean.organization !== undefined) {
+      payload.organization = clean.organization;
+      payload.industries = clean.industries;
+    }
+    if (clean.experience !== undefined) payload.experience = clean.experience;
+    return payload;
+  }
+
+  function suggestedTemplates(profile) {
+    if (!profile) return [];
+    const industries = new Set(profile.industries || []);
+    if (profile.manufacturingDetail?.includes('sewing')) {
+      return [{ id: 'clothing', title: 'Каталог одежды и инструкции для заказа', description: 'Витрина изделий и блок для ручного оформления заказов через ваши контакты; встроенной оплаты нет.' }];
+    }
+    if (industries.has('retail')) return [{ id: 'shop', title: 'Каталог магазина', description: 'Стартовая витрина с примерами категорий и карточек товаров.' }];
+    if (industries.has('media')) return [{ id: 'portfolio', title: 'Портфолио работ', description: 'Страница для проектов, описаний и контактов.' }];
+    if (industries.has('services') || industries.has('construction') || industries.has('logistics') || industries.has('agro')) {
+      return [{ id: 'business', title: 'Сайт услуг или компании', description: 'Структура для описания предложения, преимуществ и контактов.' }];
+    }
+    if (profile.goals?.includes('site') || profile.role === 'founder' || profile.role === 'employee' || profile.role === 'worker') {
+      return [{ id: 'business', title: 'Сайт-визитка', description: 'Готовая редактируемая основа для сайта компании.' }, { id: 'shop', title: 'Каталог магазина', description: 'Витрина с демонстрационными товарами.' }];
+    }
+    return [];
+  }
+
+  function personalize(profile) {
+    const clean = sanitizeAnswers(profile);
+    if (!clean) return null;
+    const preferredTags = new Set();
+    if (clean.role === 'developer') ['it', 'tool', 'template'].forEach(tag => preferredTags.add(tag));
+    for (const industry of clean.industries || []) if (VALID_TAGS.has(industry)) preferredTags.add(industry);
+    if (clean.goals.includes('learn') || clean.role === 'student') preferredTags.add('learning');
+    if (clean.goals.includes('site') || clean.goals.includes('buy')) preferredTags.add('template');
+    if (clean.goals.includes('sell')) preferredTags.add('tool');
+
+    const lowExperience = ['none', 'basic'].includes(clean.experience);
+    const businessRole = ['founder', 'employee', 'worker', 'freelancer'].includes(clean.role);
+    let headline = 'Откройте проекты сообщества';
+    let description = 'Ищите проекты и решения, а если захотите — настройте каталог под себя.';
+    let primary = { label: 'Смотреть каталог', href: '#catalog' };
+    const cards = [];
+
+    if (clean.role === 'developer') {
+      headline = 'Инструменты для разработчиков';
+      description = 'Публикуйте проекты, изучайте код и запускайте многофайловые демо в редакторе.';
+      primary = { label: 'Открыть редактор', href: 'editor.html' };
+      cards.push({ title: 'Редактор проектов', description: 'Создавайте и публикуйте проекты с папками, файлами и предпросмотром.', href: 'editor.html', label: 'Открыть редактор' });
+    } else if (businessRole && lowExperience) {
+      headline = 'Сайт для вашего бизнеса';
+      description = 'Выберите основу, заполните её своими материалами и при желании добавьте сайт в каталог.';
+      primary = { label: 'Выбрать шаблон сайта', href: suggestedTemplates(clean)[0]?.id ? `editor.html#template=${suggestedTemplates(clean)[0].id}` : 'editor.html' };
+      for (const template of suggestedTemplates(clean)) cards.push({ ...template, href: `editor.html#template=${template.id}`, label: 'Открыть шаблон' });
+    } else if (businessRole) {
+      headline = 'Проекты для вашей сферы';
+      description = 'Сначала посмотрите решения по отрасли, затем создайте или опубликуйте свой проект.';
+      primary = { label: 'Начать продавать', href: '#seller' };
+      for (const template of suggestedTemplates(clean)) cards.push({ ...template, href: `editor.html#template=${template.id}`, label: 'Открыть шаблон' });
+    }
+
+    if (clean.goals.includes('sell') && primary.href !== '#seller') {
+      cards.push({ title: 'Публикация своих проектов', description: 'Добавляйте проекты в редакторе или товары в кабинете продавца.', href: '#seller', label: 'Начать продавать' });
+    }
+    if (clean.goals.includes('hire')) cards.push({ title: 'Найти разработчика', description: 'Отдельный каталог услуг разработчиков пока не запущен.', href: '', label: 'Скоро' });
+    if (clean.goals.includes('learn') || clean.role === 'student') {
+      cards.push({ title: 'Начните с основ', description: 'В справке есть подсказки по редактору и публикации проектов.', href: 'pages/help.html', label: 'Открыть помощь' });
+    }
+    if (['user', 'student'].includes(clean.role) || clean.goals.includes('browse')) {
+      headline = clean.role === 'student' ? 'Изучайте проекты в своём темпе' : 'Просто посмотреть';
+      description = 'Поиск и каталог доступны без опроса и регистрации.';
+      primary = { label: 'Найти проект', href: '#catalog' };
+    }
+    return {
+      headline,
+      description,
+      primary,
+      cards,
+      preferredTags: [...preferredTags],
+      roleLabel: ROLE_LABELS.get(clean.role) || 'Пользователь',
+      industryLabels: (clean.industries || []).map(value => INDUSTRY_LABELS.get(value)).filter(Boolean),
+      simpleLanguage: businessRole && lowExperience,
+      compact: clean.role === 'user' || clean.goals.includes('browse')
+    };
+  }
+
+  function rankCatalog(items, profile, sort = 'newest') {
+    const source = Array.isArray(items) ? [...items] : [];
+    const preferences = personalize(profile);
+    if (!preferences || sort !== 'newest' || !preferences.preferredTags.length) return source;
+    const priorities = new Map(preferences.preferredTags.map((tag, index) => [tag, preferences.preferredTags.length - index]));
+    return source.map((item, index) => ({
+      item,
+      index,
+      score: (Array.isArray(item.tags) ? item.tags : []).reduce((score, tag) => score + (priorities.get(tag) || 0), 0)
+    })).sort((a, b) => b.score - a.score || a.index - b.index).map(({ item }) => item);
+  }
+
+  globalThis.DofetaProfile = {
+    QUESTIONS,
+    TAG_OPTIONS,
+    getVisibleSteps,
+    safeOtherText,
+    validateAnswers,
+    sanitizeAnswers,
+    surveyPayload,
+    suggestedTemplates,
+    personalize,
+    rankCatalog
+  };
+})();
+</script><script>(() => {
+  const Profile = window.DofetaProfile;
+  if (!Profile) return;
+
+  const STORAGE_KEY = 'dofeta:anonymous-profile:v1';
+  const COOLDOWN = 30 * 24 * 60 * 60 * 1000;
+  let memoryRecord = null;
+  let root;
+  let answers = {};
+  let steps = [];
+  let stepIndex = 0;
+  let editing = false;
+  let opened = false;
+  let previousFocus = null;
+
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+  const readRecord = () => {
+    try {
+      const record = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if (record && typeof record === 'object') {
+        memoryRecord = record;
+        return record;
+      }
+    } catch {}
+    return memoryRecord;
+  };
+  const writeRecord = record => {
+    memoryRecord = record;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(record)); } catch {}
+  };
+  const getProfile = () => {
+    const record = readRecord();
+    return record?.status === 'complete' ? Profile.sanitizeAnswers(record.answers) : null;
+  };
+  const announce = message => {
+    let status = document.getElementById('dofeta-survey-status');
+    if (!status) {
+      status = document.createElement('p');
+      status.id = 'dofeta-survey-status';
+      status.className = 'survey-status';
+      status.setAttribute('role', 'status');
+      document.body.append(status);
+    }
+    status.textContent = message;
+    status.hidden = false;
+    clearTimeout(status._hideTimer);
+    status._hideTimer = setTimeout(() => { status.hidden = true; }, 7000);
+  };
+  const buildRoot = () => {
+    if (root) return root;
+    root = document.createElement('div');
+    root.id = 'dofeta-survey-root';
+    root.className = 'survey-overlay';
+    root.hidden = true;
+    document.body.append(root);
+    root.addEventListener('keydown', onKeydown);
+    return root;
+  };
+  const optionCard = (question, option, selected, index) => {
+    const id = `survey-${question.id}-${index}`;
+    const checked = selected.includes(option.value);
+    const type = question.type === 'multiple' ? 'checkbox' : 'radio';
+    return `<label class="survey-option${checked ? ' selected' : ''}" for="${id}"><input id="${id}" class="survey-choice" type="${type}" name="survey-${question.id}" value="${esc(option.value)}" ${checked ? 'checked' : ''}><span class="survey-option-icon" aria-hidden="true">${esc(option.icon || '•')}</span><span>${esc(option.label)}</span></label>`;
+  };
+  const otherField = field => {
+    const label = field === 'roleOther' ? 'Коротко укажите, кто вы' : 'Коротко укажите сферу';
+    const value = typeof answers[field] === 'string' ? answers[field] : '';
+    return `<label class="survey-other">${label}<input data-other="${field}" type="text" maxlength="40" autocomplete="off" value="${esc(value)}" placeholder="До 40 символов"><small>Не указывайте имя, телефон, почту или ссылку.</small><span class="survey-error" data-error="${field}" aria-live="polite"></span></label>`;
+  };
+  const renderManufacturing = () => {
+    const question = Profile.QUESTIONS.find(item => item.id === 'industries');
+    const selected = Array.isArray(answers.manufacturingDetail) ? answers.manufacturingDetail : [];
+    if (!(answers.industries || []).includes('manufacturing')) return '';
+    return `<fieldset class="survey-followup"><legend>${esc(question.followUp.title)}</legend><div class="survey-options">${question.followUp.options.map((option, index) => {
+      const id = `survey-detail-${index}`;
+      const checked = selected.includes(option.value);
+      return `<label class="survey-option${checked ? ' selected' : ''}" for="${id}"><input id="${id}" class="survey-detail" type="checkbox" value="${esc(option.value)}" ${checked ? 'checked' : ''}><span>${esc(option.label)}</span></label>`;
+    }).join('')}</div></fieldset>`;
+  };
+  const renderFinal = () => {
+    const summary = Profile.personalize(answers);
+    const cards = summary?.cards.slice(0, 2).map(card => `<li>${esc(card.title)}</li>`).join('') || '<li>Подборку проектов под ваши интересы</li>';
+    return `<div class="survey-final"><div class="survey-final-icon" aria-hidden="true">✓</div><h2 id="survey-title">Готово! Мы подготовили площадку под вас</h2><p>Для вас: ${esc(summary?.headline || 'подходящие проекты и подсказки')}</p><ul>${cards}</ul><label class="survey-consent"><input id="survey-consent" type="checkbox"><span>Помочь улучшить площадку: отправить анонимные ответы</span></label><p class="survey-privacy">По умолчанию ответы остаются только в этом браузере. При согласии сервер получит только категории ответов, без идентификаторов и свободного текста.</p></div>`;
+  };
+  const render = (focusValue = '') => {
+    const element = buildRoot();
+    const final = stepIndex >= steps.length;
+    const currentId = steps[stepIndex];
+    const question = Profile.QUESTIONS.find(item => item.id === currentId);
+    const progress = final ? 100 : Math.round((stepIndex / Math.max(steps.length, 1)) * 100);
+    const content = final
+      ? renderFinal()
+      : `<div class="survey-kicker">Шаг ${stepIndex + 1} из ${steps.length}</div><div class="survey-progress" role="progressbar" aria-label="Прогресс опроса" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span style="width:${progress}%"></span></div><h2 id="survey-title">${esc(question.title)}</h2><div class="survey-options">${question.options.map((option, index) => optionCard(question, option, Array.isArray(answers[currentId]) ? answers[currentId] : answers[currentId] ? [answers[currentId]] : [], index)).join('')}</div>${question.id === 'role' && answers.role === 'other' ? otherField('roleOther') : ''}${question.id === 'industries' && (answers.industries || []).includes('other') ? otherField('industryOther') : ''}${question.id === 'industries' ? renderManufacturing() : ''}<p class="survey-error" data-error="step" aria-live="polite"></p>`;
+    element.innerHTML = `<section class="survey-dialog" role="dialog" aria-modal="true" aria-labelledby="survey-title" tabindex="-1"><button class="survey-close" type="button" aria-label="Пропустить опрос">×</button>${content}<div class="survey-actions"><button class="btn" type="button" data-action="back" ${stepIndex === 0 ? 'disabled' : ''}>Назад</button><button class="btn" type="button" data-action="skip">Пропустить</button><button class="btn p" type="button" data-action="${final ? 'finish' : 'next'}">${final ? 'Начать' : 'Далее'}</button></div></section>`;
+    element.querySelector('.survey-close').onclick = skip;
+    element.querySelector('[data-action="skip"]').onclick = skip;
+    element.querySelector('[data-action="back"]').onclick = back;
+    element.querySelector('[data-action="next"]')?.addEventListener('click', next);
+    element.querySelector('[data-action="finish"]')?.addEventListener('click', finish);
+    element.querySelectorAll('.survey-choice').forEach(input => input.addEventListener('change', updateCurrent));
+    element.querySelectorAll('.survey-detail').forEach(input => input.addEventListener('change', updateCurrent));
+    element.querySelectorAll('[data-other]').forEach(input => input.addEventListener('input', () => {
+      input.value = input.value.slice(0, 40);
+      answers[input.dataset.other] = input.value;
+      const error = element.querySelector(`[data-error="${input.dataset.other}"]`);
+      if (error) error.textContent = Profile.safeOtherText(input.value) ? '' : 'Уберите ссылки и контактные данные.';
+    }));
+    if (opened) {
+      const focusedOption = focusValue && [...element.querySelectorAll('.survey-choice,.survey-detail')].find(input => input.value === focusValue);
+      (focusedOption || element.querySelector('.survey-choice:checked') || element.querySelector('[data-action="finish"]') || element.querySelector('[data-action="next"]') || element.querySelector('.survey-dialog')).focus();
+    }
+  };
+  const updateCurrent = event => {
+    const currentId = steps[stepIndex];
+    if (!currentId) return;
+    const previousRole = currentId === 'role' ? answers.role : undefined;
+    const question = Profile.QUESTIONS.find(item => item.id === currentId);
+    const selected = [...root.querySelectorAll('.survey-choice:checked')].map(input => input.value);
+    if (question.type === 'multiple') answers[currentId] = selected;
+    else if (selected.length) answers[currentId] = selected[0];
+    else delete answers[currentId];
+    for (const input of root.querySelectorAll('[data-other]')) answers[input.dataset.other] = input.value;
+    if (currentId === 'industries') {
+      answers.manufacturingDetail = [...root.querySelectorAll('.survey-detail:checked')].map(input => input.value);
+      if (!answers.industries.includes('manufacturing')) delete answers.manufacturingDetail;
+    }
+    if (currentId === 'role') {
+      if (previousRole !== answers.role || !['founder', 'employee', 'worker', 'freelancer'].includes(answers.role)) {
+        delete answers.organization;
+        delete answers.industries;
+        delete answers.industryOther;
+        delete answers.manufacturingDetail;
+      }
+      if (answers.role === 'developer') delete answers.experience;
+    }
+    if (currentId === 'organization' && answers.organization === 'none') {
+      delete answers.industries;
+      delete answers.industryOther;
+      delete answers.manufacturingDetail;
+    }
+    steps = Profile.getVisibleSteps(answers);
+    if (event?.target?.classList.contains('survey-choice') || event?.target?.classList.contains('survey-detail')) render(event.target.value);
+  };
+  const validateStep = () => {
+    const current = steps[stepIndex];
+    const error = root.querySelector('[data-error="step"]');
+    let valid = false;
+    if (current === 'role') valid = !!answers.role && (answers.role !== 'other' || Profile.safeOtherText(answers.roleOther || ''));
+    if (current === 'organization') valid = !!answers.organization;
+    if (current === 'industries') valid = Array.isArray(answers.industries) && answers.industries.length > 0 && answers.industries.length <= 3
+      && (!answers.industries.includes('other') || Profile.safeOtherText(answers.industryOther || ''));
+    if (current === 'goals') valid = Array.isArray(answers.goals) && answers.goals.length > 0 && answers.goals.length <= 2;
+    if (current === 'experience') valid = !!answers.experience;
+    if (error) error.textContent = valid ? '' : current === 'industries' ? 'Выберите от 1 до 3 вариантов.'
+      : current === 'goals' ? 'Выберите не больше 2 целей.'
+        : 'Выберите вариант, чтобы продолжить.';
+    return valid;
+  };
+  const next = () => {
+    updateCurrent();
+    if (!validateStep()) return;
+    const current = steps[stepIndex];
+    if (current === 'role' && answers.role !== 'other') delete answers.roleOther;
+    if (current === 'industries' && !answers.industries.includes('other')) delete answers.industryOther;
+    steps = Profile.getVisibleSteps(answers);
+    stepIndex = Math.min(stepIndex + 1, steps.length);
+    render();
+  };
+  const back = () => {
+    updateCurrent();
+    stepIndex = Math.max(0, stepIndex - 1);
+    render();
+  };
+  const close = () => {
+    opened = false;
+    if (root) root.hidden = true;
+    document.body.classList.remove('survey-open');
+    if (previousFocus?.isConnected) previousFocus.focus();
+    previousFocus = null;
+  };
+  const skip = () => {
+    if (!editing) writeRecord({ version: 1, status: 'skipped', skipUntil: Date.now() + COOLDOWN });
+    close();
+  };
+  const finish = () => {
+    updateCurrent();
+    const clean = Profile.sanitizeAnswers(answers);
+    if (!clean) {
+      announce('Не удалось сохранить ответы. Проверьте выбранные варианты и попробуйте ещё раз.');
+      return;
+    }
+    writeRecord({ version: 1, status: 'complete', answers: clean });
+    const optedIn = !!root.querySelector('#survey-consent')?.checked;
+    close();
+    window.dispatchEvent(new CustomEvent('dofeta:profile-changed', { detail: { profile: clean } }));
+    if (optedIn) {
+      const payload = Profile.surveyPayload(clean);
+      fetch('/api/survey', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer'
+      }).then(response => {
+        if (!response.ok) throw new Error('SURVEY_SEND_FAILED');
+        announce('Спасибо! Анонимные ответы отправлены.');
+      }).catch(() => announce('Профиль сохранён на устройстве. Не удалось отправить анонимные ответы.'));
+    }
+  };
+  const onKeydown = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      skip();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = [...root.querySelectorAll('button:not(:disabled), input:not(:disabled)')];
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  const start = ({ edit = false, auto = false } = {}) => {
+    const existing = getProfile();
+    if (auto && (existing || (readRecord()?.status === 'skipped' && readRecord().skipUntil > Date.now()))) return false;
+    editing = edit;
+    answers = existing ? { ...existing, industries: [...(existing.industries || [])], goals: [...existing.goals], manufacturingDetail: [...(existing.manufacturingDetail || [])] } : {};
+    steps = Profile.getVisibleSteps(answers);
+    stepIndex = 0;
+    previousFocus = document.activeElement;
+    opened = true;
+    document.body.classList.add('survey-open');
+    buildRoot().hidden = false;
+    render();
+    return true;
+  };
+  const reset = () => {
+    memoryRecord = null;
+    try { localStorage.removeItem(STORAGE_KEY); } catch {}
+    window.dispatchEvent(new CustomEvent('dofeta:profile-changed', { detail: { profile: null } }));
+  };
+  const storageAvailable = () => {
+    try {
+      const key = `${STORAGE_KEY}:check`;
+      localStorage.setItem(key, '1');
+      localStorage.removeItem(key);
+      return true;
+    } catch { return false; }
+  };
+
+  window.DofetaSurvey = { getProfile, start, reset, storageAvailable };
+  const autoStart = () => {
+    if (document.body?.dataset.onboarding === 'true') setTimeout(() => start({ auto: true }), 1800);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', autoStart, { once: true });
+  else autoStart();
+})();
+</script><script>
+$('#profile').insertAdjacentHTML('beforeend',`<hr><h3>Анонимный профиль площадки</h3><p class="m">Ответы о ваших интересах хранятся только в этом браузере. Имена, телефон, почта, названия компаний и адреса не запрашиваются.</p><div id="survey-profile-summary" class="note"></div><p><button class="btn" id="edit-survey">Изменить ответы</button> <button class="btn" id="reset-survey">Сбросить профиль</button></p><span id="survey-settings-status" class="m" role="status"></span>`);
+function renderSurveyProfile(){const profile=DofetaSurvey.getProfile(),summary=profile&&DofetaProfile.personalize(profile);$('#survey-profile-summary').textContent=summary?`Профиль: ${summary.roleLabel}${summary.industryLabels.length?` · ${summary.industryLabels.join(', ')}`:''}. Персонализация применяется только на этом устройстве.`:DofetaSurvey.storageAvailable()?'Профиль ещё не заполнен. Опрос можно пропустить или пройти позже.':'Хранилище браузера недоступно; ответы останутся только до закрытия страницы.'}
+renderSurveyProfile();$('#edit-survey').onclick=()=>DofetaSurvey.start({edit:true});$('#reset-survey').onclick=()=>{DofetaSurvey.reset();renderSurveyProfile();$('#survey-settings-status').textContent='Локальный профиль сброшен.'};window.addEventListener('dofeta:profile-changed',()=>{renderSurveyProfile();$('#survey-settings-status').textContent='Профиль обновлён.'});
+</script></body></html>

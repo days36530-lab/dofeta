@@ -11,7 +11,8 @@ import { allowRate } from "./src/lib/rateLimit.js";
 import { validateProjectPayload } from "./src/security/projectValidator.js";
 import { safeProjectPath } from "./src/lib/projectPaths.js";
 import { clientIp } from "./src/lib/clientIp.js";
-import { filterCatalog } from "./src/lib/catalog.js";
+import { filterCatalog, normalizeCatalogTags } from "./src/lib/catalog.js";
+import { addSurveyResponse, createSurveyDay, sanitizeSurveyResponse } from "./src/lib/survey.js";
 import { resolveAdminPassword, verifyAdminPassword } from "./src/lib/adminSecret.js";
 import { PostgresStore } from "./src/lib/postgresStore.js";
 import { createSessionToken, hashPassword, hashSessionToken, sameOriginRequest, sessionCookie, clearedSessionCookie, validAccountEmail, validPassword, verifyPassword } from "./src/payments/auth.js";
@@ -34,6 +35,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const pub = path.join(root, "public");
 const adminDir = path.join(root, "admin");
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, "data");
+const surveyStatsFile = path.join(dataDir, "survey-stats.json");
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
 let ADMIN_PASSWORD;
 const ADMIN_HASH = String(process.env.ADMIN_PASSWORD_HASH || "").trim();
@@ -75,6 +77,32 @@ const localSave = name => {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(files[name] + ".tmp", JSON.stringify(db[name]));
   fs.renameSync(files[name] + ".tmp", files[name]);
+};
+function readSurveyStats() {
+  try {
+    const days = JSON.parse(fs.readFileSync(surveyStatsFile, "utf8"));
+    return Array.isArray(days) ? days.filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day?.date || "")) : [];
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return [];
+  }
+}
+function saveSurveyResponse(response) {
+  const date = new Date().toISOString().slice(0, 10);
+  const days = readSurveyStats();
+  const day = days.find(item => item.date === date) || createSurveyDay(date);
+  if (!days.includes(day)) days.push(day);
+  addSurveyResponse(day, response);
+  days.sort((a, b) => a.date.localeCompare(b.date));
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(surveyStatsFile + ".tmp", JSON.stringify(days));
+  fs.renameSync(surveyStatsFile + ".tmp", surveyStatsFile);
+}
+const validSurveyDate = value => {
+  if (value === undefined || value === "") return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 };
 const valueForCollection = name => name === "settings" ? settings : db[name];
 const replaceCollection = (name, value) => {
@@ -293,6 +321,12 @@ async function adminApi(req, res, url, ip) {
     return send(res, 200, { ok: true });
   }
   if (r === "data" && req.method === "GET") return send(res, 200, adminData());
+  if (r === "survey" && req.method === "GET") {
+    const from = url.searchParams.get("from") || "", to = url.searchParams.get("to") || "";
+    if (!validSurveyDate(from) || !validSurveyDate(to) || (from && to && from > to)) return send(res, 400, { error: "INVALID_DATE_RANGE" });
+    const days = readSurveyStats().filter(day => (!from || day.date >= from) && (!to || day.date <= to));
+    return send(res, 200, { days });
+  }
   if (r === "fee" && req.method === "POST") {
     const { percent, reason } = await body(req), bps = Math.round(Number(percent) * 100);
     if (!(bps >= 0 && bps <= 3000) || !String(reason || "").trim()) return send(res, 400, { error: "Нужна ставка 0–30% и причина" });
@@ -344,8 +378,25 @@ async function adminApi(req, res, url, ip) {
 
 const mainServer = http.createServer(async (req, res) => {
   applySecurityHeaders(res);
-  const url = new URL(req.url, "http://x"), p = url.pathname, ip = ipOf(req), uid = uidOf(req);
+  const url = new URL(req.url, "http://x"), p = url.pathname;
   try {
+    if (p === "/api/survey") {
+      if (req.method !== "POST") return send(res, 405, { error: "METHOD_NOT_ALLOWED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      const surveyIp = ipOf(req);
+      if (!allowRate(`survey:${surveyIp}`, 10, 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      if (scopesFor("", surveyIp).has("site")) return send(res, 403, { error: "Доступ закрыт администратором" });
+      const response = sanitizeSurveyResponse(await body(req, config.maxSurveyBodyBytes));
+      if (!response) return send(res, 400, { error: "SURVEY_RESPONSE_INVALID" });
+      try {
+        saveSurveyResponse(response);
+        return send(res, 201, { ok: true });
+      } catch (error) {
+        console.error("[DofETA] Survey aggregation failed:", error.code || "storage_error");
+        return send(res, 500, { error: "SURVEY_STORAGE_FAILED" });
+      }
+    }
+    const ip = ipOf(req), uid = uidOf(req);
     const admin = isAdmin(req), sc = admin ? new Set() : scopesFor(uid, ip);
     if (sc.has("site") && p !== "/api/webhooks/stripe") {
       const reason = banFor(uid, ip)?.reason || "";
@@ -830,7 +881,8 @@ const mainServer = http.createServer(async (req, res) => {
           pr: Math.max(0, Number(project.price) || 0), l: "HTML / CSS / JS", multi: false, max: 1,
           v: "", demo: "", o: project.authorUserId ? projectProfiles.get(String(project.authorUserId)) || "Анонимный продавец" : project.by || "аноним", mine: ownerOf(project) === uid, at: project.at || 0,
           contactLinks: Array.isArray(project.contactLinks) ? project.contactLinks : [],
-          gallery: Array.isArray(project.gallery) ? project.gallery : []
+          gallery: Array.isArray(project.gallery) ? project.gallery : [],
+          tags: Array.isArray(project.tags) ? project.tags : []
         });
       }
       if (req.method === "GET" && !id) {
@@ -841,7 +893,7 @@ const mainServer = http.createServer(async (req, res) => {
         // Витрина магазина объединяет самостоятельные товары и проекты из редактора.
         const mapped = col === "products" ? sourceProjects.map(x => ({
           id: "project-" + x.id, sourceId: x.id, sourceType: "project", n: x.name, d: x.desc || "Проект, опубликованный из редактора",
-          pr: Math.max(0, Number(x.price) || 0), l: "HTML / CSS / JS", multi: false, max: 1, v: "", demo: "", o: x.authorUserId ? sellerProfiles.get(String(x.authorUserId)) || "Анонимный продавец" : x.by || "аноним", ownerId: ownerOf(x), mine: ownerOf(x) === uid, at: x.at || 0
+          pr: Math.max(0, Number(x.price) || 0), l: "HTML / CSS / JS", multi: false, max: 1, v: "", demo: "", o: x.authorUserId ? sellerProfiles.get(String(x.authorUserId)) || "Анонимный продавец" : x.by || "аноним", ownerId: ownerOf(x), mine: ownerOf(x) === uid, at: x.at || 0, tags: Array.isArray(x.tags) ? x.tags : []
         })) : [];
         const catalog = [...list.map(x => publicItem(x, uid, sellerProfiles)), ...mapped];
         const result = filterCatalog(catalog, Object.fromEntries(url.searchParams));
@@ -870,6 +922,8 @@ const mainServer = http.createServer(async (req, res) => {
         let item;
         if (col === "products") {
           const pr = Math.round(Number(b.pr) * 100) / 100, n = String(b.n || "").trim().slice(0, 100), o = String(b.o || "").trim().slice(0, 60), demo = String(b.demo || "");
+          const tags = normalizeCatalogTags(b.tags);
+          if (tags === null) return send(res, 400, { error: "PRODUCT_TAGS_INVALID" });
           const sellerName = account
             ? account.profile_public ? String(account.display_name || "Продавец").slice(0, 60) : "Анонимный продавец"
             : o;
@@ -883,6 +937,7 @@ const mainServer = http.createServer(async (req, res) => {
           item = {
             id, n, d: String(b.d || "").slice(0, 1000), pr, l: String(b.l || "").slice(0, 40),
             multi: max > 1, max, v: String(b.v || "").slice(0, 20), demo, o: sellerName, ownerId,
+            tags: b.tags === undefined ? (old?.tags || []) : tags,
             ...(account ? { sellerUserId: account.id, deliveryUrl } : {}),
             at: Date.now(),
           };
@@ -893,6 +948,9 @@ const mainServer = http.createServer(async (req, res) => {
             entry: String(b.entry).replaceAll("\\", "/"),
             files: b.files.map(file => file?.path ? { ...file, path: String(file.path).replaceAll("\\", "/") } : file)
           } : b;
+          const tags = normalizeCatalogTags(projectPayload.tags);
+          if (tags === null) return send(res, 400, { error: "PROJECT_TAGS_INVALID" });
+          projectPayload.tags = projectPayload.tags === undefined ? (old?.tags || []) : tags;
           if (Array.isArray(projectPayload.contactLinks)) {
             projectPayload.contactLinks = projectPayload.contactLinks.map(link => ({
               label: String(link?.label || "").trim(),

@@ -6,6 +6,13 @@ const finite = value => {
 };
 const timestamp = item => Number(item.at) || 0;
 const price = item => Number(item.pr) || 0;
+const allowedTags = new Set(['it', 'manufacturing', 'retail', 'services', 'construction', 'logistics', 'education', 'media', 'finance', 'agro', 'template', 'tool', 'learning']);
+
+export function normalizeCatalogTags(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 6 || value.some(tag => typeof tag !== 'string' || !allowedTags.has(tag))) return null;
+  return [...new Set(value)];
+}
 
 export function filterCatalog(items, params = {}) {
   const source = Array.isArray(items) ? items : [];
@@ -22,7 +29,7 @@ export function filterCatalog(items, params = {}) {
   const ids = new Set(text(params.ids).split(',').slice(0, 100).filter(id => /^[\w-]{1,128}$/.test(id)));
   const sort = ['newest', 'price-asc', 'price-desc', 'name-asc'].includes(params.sort) ? params.sort : 'newest';
   const filtered = source.filter(item => {
-    const searchable = [item.n, item.d, item.o, item.l, item.v].map(text).join(' ').toLocaleLowerCase('ru');
+    const searchable = [item.n, item.d, item.o, item.l, item.v, ...(Array.isArray(item.tags) ? item.tags : [])].map(text).join(' ').toLocaleLowerCase('ru');
     const itemCategory = text(item.l).toLocaleLowerCase('ru');
     const itemPrice = price(item);
     return (!idsSpecified || ids.has(String(item.id)))
