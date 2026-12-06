@@ -78,6 +78,64 @@ test('legacy guest listings cannot attach a paid delivery URL', async () => {
   assert.equal((await (await api(srv, A, 'GET', '/api/products/private-link')).json()).error, 'Не найдено');
 });
 
+test('editor can publish a standalone product with media and links without project files', async () => {
+  const product = {
+    n: 'Standalone artwork', d: 'Photos and links, no code project', pr: 3.5, o: 'Seller',
+    productMedia: [{ name: 'cover.jpg', mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,/9j/AA==', caption: 'Обложка' }],
+    contactLinks: [{ label: 'Telegram', url: 'https://t.me/example' }],
+  };
+  const published = await api(srv, A, 'POST', '/api/products/standalone-media', product);
+  assert.equal(published.status, 200, await published.text());
+
+  const detailResponse = await api(srv, B, 'GET', '/api/products/standalone-media');
+  assert.equal(detailResponse.status, 200);
+  const detail = await detailResponse.json();
+  assert.equal('productMedia' in detail, false);
+  assert.equal('files' in detail, false);
+  assert.equal(JSON.stringify(detail).includes('/9j/AA=='), false);
+  assert.deepEqual(detail.contactLinks, product.contactLinks);
+  assert.deepEqual(detail.gallery, [{
+    path: 'cover.jpg', caption: 'Обложка', mimeType: 'image/jpeg',
+    url: '/api/products/standalone-media/media?index=0',
+  }]);
+
+  const mediaUrl = srv.base + detail.gallery[0].url;
+  const media = await fetch(mediaUrl);
+  assert.equal(media.status, 200);
+  assert.equal(media.headers.get('content-type'), 'image/jpeg');
+  assert.equal(Buffer.from(await media.arrayBuffer()).toString('hex'), 'ffd8ff00');
+  const range = await fetch(mediaUrl, { headers: { Range: 'bytes=1-2' } });
+  assert.equal(range.status, 206);
+  assert.equal(Buffer.from(await range.arrayBuffer()).toString('hex'), 'd8ff');
+
+  const password = fs.readFileSync(path.join(srv.dataDir, '.admin-password'), 'utf8').trim();
+  const adminLogin = await fetch(srv.adminBase + '/api/admin/login', {
+    method: 'POST', headers: { Origin: srv.adminBase }, body: JSON.stringify({ password }),
+  });
+  const adminCookie = adminLogin.headers.get('set-cookie').split(';')[0];
+  const adminData = await fetch(srv.adminBase + '/api/admin/data', { headers: { cookie: adminCookie } }).then(response => response.json());
+  const adminProduct = adminData.products.find(item => item.id === 'standalone-media');
+  assert.equal(adminProduct.productMediaCount, 1);
+  assert.equal('productMedia' in adminProduct, false);
+
+  const invalid = await api(srv, A, 'POST', '/api/products/standalone-invalid', {
+    ...product, contactLinks: [{ label: 'Bad', url: 'javascript:alert(1)' }],
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error, 'PRODUCT_PRESENTATION_INVALID');
+});
+
+test('product publishing accepts JSON with base64 media larger than the general request limit', async () => {
+  const bytes = Buffer.alloc(800 * 1024);
+  bytes.set([0xff, 0xd8, 0xff, 0x00]);
+  const product = {
+    n: 'Large product media', o: 'Seller', pr: 1,
+    productMedia: [{ name: 'large.jpg', mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${bytes.toString('base64')}` }],
+  };
+  const response = await api(srv, A, 'POST', '/api/products/large-product-media', product);
+  assert.equal(response.status, 200, await response.text());
+});
+
 test('catalog clients receive an SSE invalidation after a listing is published', async () => {
   const response = await fetch(srv.base + '/api/events');
   assert.equal(response.status, 200);

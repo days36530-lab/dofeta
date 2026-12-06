@@ -59,6 +59,7 @@ export const config = {
   maxBodyBytes: 1_000_000,
   maxSurveyBodyBytes: 2 * 1024,
   maxProjectBodyBytes: 30 * 1024 * 1024,
+  maxProductBodyBytes: 30 * 1024 * 1024,
   maxProjectFiles: 500,
   maxProjectFileBytes: 10 * 1024 * 1024,
   maxProjectTotalBytes: 20 * 1024 * 1024,

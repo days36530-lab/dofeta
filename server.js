@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "./config/index.js";
 import { allowRate } from "./src/lib/rateLimit.js";
 import { validateProjectPayload } from "./src/security/projectValidator.js";
+import { validateProductPresentation } from "./src/security/productPresentation.js";
 import { safeProjectPath } from "./src/lib/projectPaths.js";
 import { clientIp } from "./src/lib/clientIp.js";
 import { filterCatalog, normalizeCatalogTags } from "./src/lib/catalog.js";
@@ -244,7 +245,13 @@ const rawBody = (req, limit = config.maxBodyBytes) => new Promise((ok, no) => {
   req.on("error", error => { if (!settled) no(error); });
 });
 const publicItem = (it, uid, sellerProfiles = new Map()) => {
-  const { owner, ownerId, sellerUserId, authorUserId, deliveryUrl, html, css, js, files, editKeyHash, editKey, ...rest } = it;
+  const { owner, ownerId, sellerUserId, authorUserId, deliveryUrl, html, css, js, files, productMedia, editKeyHash, editKey, ...rest } = it;
+  if (Array.isArray(productMedia)) {
+    rest.gallery = productMedia.map((item, index) => ({
+      path: item.name, caption: item.caption, mimeType: item.mimeType,
+      url: `/api/products/${encodeURIComponent(it.id)}/media?index=${index}`,
+    }));
+  }
   const profileId = sellerUserId || authorUserId;
   const publicName = profileId ? sellerProfiles.get(String(profileId)) || "Анонимный продавец" : "";
   if (sellerUserId) rest.o = publicName;
@@ -259,6 +266,36 @@ const validDeliveryUrl = value => {
   } catch {
     return false;
   }
+};
+const sendMedia = (req, res, bytes, mimeType) => {
+  const headers = {
+    "Content-Type": mimeType,
+    "Content-Length": bytes.length,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+  };
+  const range = req.headers.range;
+  if (range) {
+    const match = range.match(/^bytes=(\d*)-(\d*)$/);
+    if (!match || (!match[1] && !match[2])) {
+      res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+      return res.end();
+    }
+    let start = match[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match[2]));
+    let end = match[2] ? Number(match[2]) : bytes.length - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= bytes.length) {
+      res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+      return res.end();
+    }
+    end = Math.min(end, bytes.length - 1);
+    const slice = bytes.subarray(start, end + 1);
+    res.writeHead(206, { ...headers, "Content-Length": slice.length, "Content-Range": `bytes ${start}-${end}/${bytes.length}` });
+    return res.end(slice);
+  }
+  res.writeHead(200, headers);
+  return res.end(bytes);
 };
 const bannedPage = reason => `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Доступ закрыт</title></head><body style="font:16px/1.5 sans-serif;max-width:480px;margin:15vh auto;padding:0 16px;text-align:center"><h1>Доступ закрыт</h1><p>Администратор ограничил доступ к сайту.</p>${reason ? `<p><b>Причина:</b> ${String(reason).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";")}</p>` : ""}</body></html>`;
 const reportHits = new Map();
@@ -294,7 +331,10 @@ function adminData() {
     reports: db.reports.filter(r => r.owner === id).length, ban: db.bans.find(b => b.uid === id) || null
   })).sort((a, b) => (!!b.ban - !!a.ban) || b.reports - a.reports || b.last - a.last).slice(0, 500);
   return {
-    products: db.products.slice().sort((a, b) => (a.at || 0) - (b.at || 0)).map(p => ({ ...p, owner: ownerOf(p) })),
+    products: db.products.slice().sort((a, b) => (a.at || 0) - (b.at || 0)).map(p => {
+      const { productMedia, ...item } = p;
+      return { ...item, productMediaCount: Array.isArray(productMedia) ? productMedia.length : 0, owner: ownerOf(p) };
+    }),
     projects: db.projects.slice().sort((a, b) => (a.at || 0) - (b.at || 0)).map(slimProject),
     reports: db.reports.slice().sort((a, b) => b.at - a.at), bans: db.bans, users,
     fee: { feeBps: settings.feeBps, history: settings.history.slice().reverse() }
@@ -824,6 +864,21 @@ const mainServer = http.createServer(async (req, res) => {
       return send(res, 200, { mode: "browser-demo", project: { id: project.id, name: project.name, entry: project.entry, html: String(project.html || ""), css: String(project.css || ""), js: String(project.js || ""), files, contactLinks: project.contactLinks || [], gallery: project.gallery || [] } });
     }
 
+    const productMediaMatch = p.match(/^\/api\/products\/([\w-]+)\/media$/);
+    if (productMediaMatch && req.method === "GET") {
+      if (!allowRate(`product-media:${ip}`, 120)) return send(res, 429, { error: "RATE_LIMIT" });
+      const product = db.products.find(x => x.id === productMediaMatch[1]);
+      if (!product || (hiddenOwners().has(ownerOf(product)) && ownerOf(product) !== uid)) return send(res, 404, { error: "PRODUCT_NOT_FOUND" });
+      const indexText = url.searchParams.get("index") || "";
+      if (!/^(?:0|[1-9]\d?)$/.test(indexText)) return send(res, 400, { error: "INVALID_MEDIA_INDEX" });
+      const item = product.productMedia?.[Number(indexText)];
+      const validation = validateProductPresentation({ productMedia: item ? [item] : [], contactLinks: [] });
+      if (!item || !validation.valid) return send(res, 404, { error: "MEDIA_NOT_FOUND" });
+      const encoded = validation.productMedia[0].dataUrl.match(/^data:[^;,]+;base64,([A-Za-z0-9+/]+={0,2})$/)?.[1];
+      if (!encoded) return send(res, 404, { error: "MEDIA_NOT_FOUND" });
+      return sendMedia(req, res, Buffer.from(encoded, "base64"), validation.productMedia[0].mimeType);
+    }
+
     const projectMediaMatch = p.match(/^\/api\/projects\/([\w-]+)\/media$/);
     if (projectMediaMatch && req.method === "GET") {
       if (!allowRate(`project-media:${ip}`, 120)) return send(res, 429, { error: "RATE_LIMIT" });
@@ -842,34 +897,7 @@ const mainServer = http.createServer(async (req, res) => {
       }
       const bytes = Buffer.from(encoded, "base64");
       if (!bytes.length || bytes.length > config.maxProjectFileBytes) return send(res, 404, { error: "MEDIA_NOT_FOUND" });
-      const headers = {
-        "Content-Type": mediaTypes[extension],
-        "Content-Length": bytes.length,
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "no-store",
-        "Content-Security-Policy": "default-src 'none'; sandbox",
-        "X-Content-Type-Options": "nosniff",
-      };
-      const range = req.headers.range;
-      if (range) {
-        const match = range.match(/^bytes=(\d*)-(\d*)$/);
-        if (!match || (!match[1] && !match[2])) {
-          res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
-          return res.end();
-        }
-        let start = match[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match[2]));
-        let end = match[2] ? Number(match[2]) : bytes.length - 1;
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= bytes.length) {
-          res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
-          return res.end();
-        }
-        end = Math.min(end, bytes.length - 1);
-        const slice = bytes.subarray(start, end + 1);
-        res.writeHead(206, { ...headers, "Content-Length": slice.length, "Content-Range": `bytes ${start}-${end}/${bytes.length}` });
-        return res.end(slice);
-      }
-      res.writeHead(200, headers);
-      return res.end(bytes);
+      return sendMedia(req, res, bytes, mediaTypes[extension]);
     }
 
     const m = p.match(/^\/api\/(projects|products)(?:\/([\w-]+))?$/);
@@ -918,7 +946,8 @@ const mainServer = http.createServer(async (req, res) => {
         if (authenticatedAccount && !sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
         if (!ownerId) return send(res, account ? 401 : 400, { error: account ? "AUTH_REQUIRED" : "Включите localStorage в браузере" });
         if (sc.has("sell") || scopesFor(ownerId, ip).has("sell")) return send(res, 403, { error: "Вам запрещено публиковать и продавать на этом сайте" });
-        const b = await body(req, col === "projects" ? config.maxProjectBodyBytes : config.maxBodyBytes), old = db[col].find(x => x.id === id);
+        const bodyLimit = col === "projects" ? config.maxProjectBodyBytes : col === "products" ? config.maxProductBodyBytes : config.maxBodyBytes;
+        const b = await body(req, bodyLimit), old = db[col].find(x => x.id === id);
         if (old && ownerOf(old) !== ownerId) return send(res, 403, { error: "Это чужое объявление" });
         if (old?.sellerUserId && (!account || old.sellerUserId !== account.id)) return send(res, 403, { error: "AUTH_REQUIRED" });
         if (col === "projects") {
@@ -928,16 +957,21 @@ const mainServer = http.createServer(async (req, res) => {
         if (!old && db[col].filter(x => ownerOf(x) === ownerId).length >= MAX_LISTINGS_PER_USER) return send(res, 400, { error: `Достигнут лимит: ${MAX_LISTINGS_PER_USER} объявлений. Удалите старые.` });
         let item;
         if (col === "products") {
-          const pr = Math.round(Number(b.pr) * 100) / 100, n = String(b.n || "").trim().slice(0, 100), o = String(b.o || "").trim().slice(0, 60), demo = String(b.demo || "");
+          const pr = Math.round(Number(b.pr) * 100) / 100, n = String(b.n || "").trim().slice(0, 100), o = String(b.o || "").trim().slice(0, 60), demo = String(b.demo || "").trim();
           const tags = normalizeCatalogTags(b.tags);
           if (tags === null) return send(res, 400, { error: "PRODUCT_TAGS_INVALID" });
+          const presentation = validateProductPresentation({
+            productMedia: b.productMedia === undefined ? old?.productMedia || [] : b.productMedia,
+            contactLinks: b.contactLinks === undefined ? old?.contactLinks || [] : b.contactLinks,
+          });
+          if (!presentation.valid) return send(res, 400, { error: "PRODUCT_PRESENTATION_INVALID", details: presentation.errors });
           const sellerName = account
             ? account.profile_public ? String(account.display_name || "Продавец").slice(0, 60) : "Анонимный продавец"
             : o;
           const deliveryUrl = String(b.deliveryUrl || "").trim();
           if (!n || !sellerName) return send(res, 400, { error: "Нужны название и имя" });
           if (!(pr >= 0.5 && pr <= 10000)) return send(res, 400, { error: "Цена от $0.50 до $10000" });
-          if (demo && !/^https:\/\/\S+$/.test(demo)) return send(res, 400, { error: "Ссылка должна начинаться с https://" });
+          if (demo && !validDeliveryUrl(demo)) return send(res, 400, { error: "Ссылка должна быть безопасной HTTPS-ссылкой" });
           if (account && !validDeliveryUrl(deliveryUrl)) return send(res, 400, { error: "DELIVERY_URL_REQUIRED" });
           if (deliveryUrl && !account) return send(res, 401, { error: "AUTH_REQUIRED_FOR_DELIVERY" });
           const max = Math.min(10, Math.max(1, Math.floor(Number(b.max)) || 1));
@@ -945,6 +979,8 @@ const mainServer = http.createServer(async (req, res) => {
             id, n, d: String(b.d || "").slice(0, 1000), pr, l: String(b.l || "").slice(0, 40),
             multi: max > 1, max, v: String(b.v || "").slice(0, 20), demo, o: sellerName, ownerId,
             tags: b.tags === undefined ? (old?.tags || []) : tags,
+            contactLinks: presentation.contactLinks,
+            productMedia: presentation.productMedia,
             ...(account ? { sellerUserId: account.id, deliveryUrl } : {}),
             at: Date.now(),
           };
