@@ -8,6 +8,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DATA_BACKEND
+        value: json
       - key: ADMIN_PASSWORD
         sync: false
       - key: TRUST_PROXY
