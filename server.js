@@ -13,6 +13,7 @@ import { safeProjectPath } from "./src/lib/projectPaths.js";
 import { clientIp } from "./src/lib/clientIp.js";
 import { filterCatalog, normalizeCatalogTags } from "./src/lib/catalog.js";
 import { addSurveyResponse, createSurveyDay, sanitizeSurveyResponse } from "./src/lib/survey.js";
+import { SurveyStatsStore } from "./src/lib/surveyStatsStore.js";
 import { resolveAdminPassword, verifyAdminPassword } from "./src/lib/adminSecret.js";
 import { PostgresStore } from "./src/lib/postgresStore.js";
 import { createSessionToken, hashPassword, hashSessionToken, sameOriginRequest, sessionCookie, clearedSessionCookie, validAccountEmail, validPassword, verifyPassword } from "./src/payments/auth.js";
@@ -56,6 +57,7 @@ let settings = defaultSettings();
 try { settings = JSON.parse(fs.readFileSync(settingsFile, "utf8")); } catch {}
 const postgresStore = config.databaseBackend === "supabase" ? new PostgresStore(config.supabaseDbUrl) : null;
 const financePool = config.supabaseDbUrl ? new Pool({ connectionString: config.supabaseDbUrl, max: 5, connectionTimeoutMillis: 5000 }) : null;
+const surveyStatsStore = financePool ? new SurveyStatsStore(financePool) : null;
 const paymentStore = financePool ? new PaymentStore(financePool) : null;
 const stripeGateway = config.stripeSecretKey ? new StripeGateway(new Stripe(config.stripeSecretKey)) : null;
 const phoneAuth = config.supabaseUrl && config.supabaseAnonKey
@@ -78,7 +80,7 @@ const localSave = name => {
   fs.writeFileSync(files[name] + ".tmp", JSON.stringify(db[name]));
   fs.renameSync(files[name] + ".tmp", files[name]);
 };
-function readSurveyStats() {
+function readLocalSurveyStats() {
   try {
     const days = JSON.parse(fs.readFileSync(surveyStatsFile, "utf8"));
     return Array.isArray(days) ? days.filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day?.date || "")) : [];
@@ -87,9 +89,14 @@ function readSurveyStats() {
     return [];
   }
 }
-function saveSurveyResponse(response) {
+async function readSurveyStats({ from = "", to = "" } = {}) {
+  if (surveyStatsStore) return surveyStatsStore.list({ from, to });
+  return readLocalSurveyStats().filter(day => (!from || day.date >= from) && (!to || day.date <= to));
+}
+async function saveSurveyResponse(response) {
   const date = new Date().toISOString().slice(0, 10);
-  const days = readSurveyStats();
+  if (surveyStatsStore) return surveyStatsStore.add(response, date);
+  const days = readLocalSurveyStats();
   const day = days.find(item => item.date === date) || createSurveyDay(date);
   if (!days.includes(day)) days.push(day);
   addSurveyResponse(day, response);
@@ -324,7 +331,7 @@ async function adminApi(req, res, url, ip) {
   if (r === "survey" && req.method === "GET") {
     const from = url.searchParams.get("from") || "", to = url.searchParams.get("to") || "";
     if (!validSurveyDate(from) || !validSurveyDate(to) || (from && to && from > to)) return send(res, 400, { error: "INVALID_DATE_RANGE" });
-    const days = readSurveyStats().filter(day => (!from || day.date >= from) && (!to || day.date <= to));
+    const days = await readSurveyStats({ from, to });
     return send(res, 200, { days });
   }
   if (r === "fee" && req.method === "POST") {
@@ -389,7 +396,7 @@ const mainServer = http.createServer(async (req, res) => {
       const response = sanitizeSurveyResponse(await body(req, config.maxSurveyBodyBytes));
       if (!response) return send(res, 400, { error: "SURVEY_RESPONSE_INVALID" });
       try {
-        saveSurveyResponse(response);
+        await saveSurveyResponse(response);
         return send(res, 201, { ok: true });
       } catch (error) {
         console.error("[DofETA] Survey aggregation failed:", error.code || "storage_error");
