@@ -249,6 +249,9 @@ function adminData() {
 
 async function adminApi(req, res, url, ip) {
   const r = url.pathname.slice(11);
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !sameOriginRequest(req)) {
+    return send(res, 403, { error: "ORIGIN_INVALID" });
+  }
   if (r === "login" && req.method === "POST") {
     const a = attempts.get(ip) || { fails: 0, lock: 0 };
     if (Date.now() < a.lock) return send(res, 429, { error: "Слишком много попыток, подождите минуту" });
@@ -256,13 +259,20 @@ async function adminApi(req, res, url, ip) {
     if (!(ADMIN_HASH ? verifyAdminPassword(String(password).trim(), ADMIN_HASH) : same(String(password).trim(), ADMIN_PASSWORD))) { if (++a.fails >= 5) { a.lock = Date.now() + 60000; a.fails = 0; } attempts.set(ip, a); return send(res, 401, { error: "Неверный пароль" }); }
     attempts.delete(ip);
     const t = crypto.randomBytes(24).toString("hex"); tokens.set(t, Date.now() + ADMIN_SESSION_MS);
-    const secure = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
+    const secure = req.socket?.encrypted || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https"
+      ? "; Secure" : "";
     res.setHeader("Set-Cookie", `adm=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}`);
     return send(res, 200, { ok: true });
   }
-  if (r === "me") return send(res, 200, { admin: isAdmin(req), mainPort });
+  if (r === "me") return send(res, 200, { admin: isAdmin(req) });
   if (!isAdmin(req)) return send(res, 401, { error: "Нужен вход администратора" });
-  if (r === "logout") { tokens.delete(cookie(req, "adm")); res.setHeader("Set-Cookie", "adm=; Max-Age=0; Path=/"); return send(res, 200, { ok: true }); }
+  if (r === "logout") {
+    tokens.delete(cookie(req, "adm"));
+    const secure = req.socket?.encrypted || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https"
+      ? "; Secure" : "";
+    res.setHeader("Set-Cookie", `adm=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`);
+    return send(res, 200, { ok: true });
+  }
   if (r === "data" && req.method === "GET") return send(res, 200, adminData());
   if (r === "fee" && req.method === "POST") {
     const { percent, reason } = await body(req), bps = Math.round(Number(percent) * 100);
@@ -349,6 +359,10 @@ const mainServer = http.createServer(async (req, res) => {
         status: "ok", version: APP_VERSION, uptime: Math.round(process.uptime()), database: config.databaseBackend,
         accounts: authReady() ? "database-configured" : "blocked", stripe: stripeGateway ? "configured" : "not-configured",
       });
+    }
+    if (p.startsWith("/api/admin/")) return await adminApi(req, res, url, ip);
+    if (["/admin", "/admin/", "/admin/index.html"].includes(p) && req.method === "GET") {
+      return serveStatic(adminDir, "/", res, "index.html");
     }
 
     if (p === "/api/webhooks/stripe" && req.method === "POST") {

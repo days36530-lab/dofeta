@@ -102,7 +102,7 @@ test('catalog clients receive an SSE invalidation after a listing is published',
 });
 
 test('admin: no built-in password, generated one works, wrong one is rejected, data needs a session', async () => {
-  const login = pw => fetch(srv.adminBase + '/api/admin/login', { method: 'POST', body: JSON.stringify({ password: pw }) });
+  const login = pw => fetch(srv.adminBase + '/api/admin/login', { method: 'POST', headers: { Origin: srv.adminBase }, body: JSON.stringify({ password: pw }) });
   assert.equal((await login('definitely-wrong-password')).status, 401);
   const generated = fs.readFileSync(path.join(srv.dataDir, '.admin-password'), 'utf8').trim();
   const ok = await login(generated);
@@ -111,6 +111,36 @@ test('admin: no built-in password, generated one works, wrong one is rejected, d
   assert.match(sessionCookie, /^adm=[0-9a-f]{48}$/);
   assert.equal((await fetch(srv.adminBase + '/api/admin/data')).status, 401);
   assert.equal((await fetch(srv.adminBase + '/api/admin/data', { headers: { cookie: sessionCookie } })).status, 200);
+});
+
+test('admin panel and authenticated APIs are reachable through the public app origin only', async () => {
+  const page = await fetch(srv.base + '/admin');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /多夫ETA — Админка/);
+  assert.deepEqual(await (await fetch(srv.base + '/api/admin/me')).json(), { admin: false });
+  assert.equal((await fetch(srv.base + '/api/admin/data')).status, 401);
+
+  const password = fs.readFileSync(path.join(srv.dataDir, '.admin-password'), 'utf8').trim();
+  const rejected = await fetch(srv.base + '/api/admin/login', {
+    method: 'POST', headers: { Origin: 'https://attacker.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  assert.equal(rejected.status, 403);
+
+  const login = await fetch(srv.base + '/api/admin/login', {
+    method: 'POST', headers: { Origin: srv.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie');
+  assert.match(cookie, /^adm=[0-9a-f]{48}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=28800/);
+  assert.equal((await fetch(srv.base + '/api/admin/data', { headers: { cookie: cookie.split(';')[0] } })).status, 200);
+  const csrf = await fetch(srv.base + '/api/admin/fee', {
+    method: 'POST',
+    headers: { cookie: cookie.split(';')[0], Origin: 'https://attacker.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ percent: 5, reason: 'test' }),
+  });
+  assert.equal(csrf.status, 403);
 });
 
 test('projects: public list hides source and secrets, other users cannot overwrite or delete', async () => {
@@ -186,9 +216,9 @@ test('browser demo: projects of owners banned from selling are hidden from other
   assert.equal((await api(srv, C, 'POST', '/api/projects/p-banned', { ...project, name: 'Banned' })).status, 200);
   assert.equal((await api(srv, B, 'GET', '/api/projects/p-banned/demo')).status, 200);
   const password = fs.readFileSync(path.join(srv.dataDir, '.admin-password'), 'utf8').trim();
-  const login = await fetch(srv.adminBase + '/api/admin/login', { method: 'POST', body: JSON.stringify({ password }) });
+  const login = await fetch(srv.adminBase + '/api/admin/login', { method: 'POST', headers: { Origin: srv.adminBase }, body: JSON.stringify({ password }) });
   const cookie = login.headers.get('set-cookie').split(';')[0];
-  const ban = await fetch(srv.adminBase + '/api/admin/ban', { method: 'POST', headers: { cookie }, body: JSON.stringify({ uid: C, scopes: ['sell'], reason: 'test' }) });
+  const ban = await fetch(srv.adminBase + '/api/admin/ban', { method: 'POST', headers: { cookie, Origin: srv.adminBase }, body: JSON.stringify({ uid: C, scopes: ['sell'], reason: 'test' }) });
   assert.equal(ban.status, 200);
   assert.equal((await api(srv, B, 'GET', '/api/projects/p-banned/demo')).status, 404);
   assert.equal((await api(srv, C, 'GET', '/api/projects/p-banned/demo')).status, 200);
