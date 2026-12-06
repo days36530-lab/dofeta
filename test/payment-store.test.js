@@ -78,3 +78,16 @@ test('Stripe event mismatch and wrong environment cannot mark the order paid', a
   assert.equal(pool.order.status, 'pending');
   assert.equal(pool.ledger.size, 0);
 });
+
+test('session lookup distinguishes phone accounts so their payout email is not prefilled at Checkout', async () => {
+  let queried = '';
+  const store = new PaymentStore({
+    query: async sql => {
+      queried = sql;
+      return { rows: [{ id: 'phone-user', email: 'payout@example.com', phone_auth: true }] };
+    },
+  });
+  const user = await store.findUserBySession('session-hash');
+  assert.match(queried, /supabase_user_id IS NOT NULL\) AS phone_auth/);
+  assert.equal(user.phone_auth, true);
+});

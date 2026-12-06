@@ -25,6 +25,28 @@ test('database backend selects Supabase only when configured and can be overridd
   assert.match(missing.stderr, /SUPABASE_DB_URL is required/);
 });
 
+test('phone auth requires both a valid Supabase project URL and public API key', () => {
+  const configured = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    'import {config} from "./config/index.js"; console.log(JSON.stringify({url:config.supabaseUrl,configured:!!config.supabaseAnonKey}))',
+  ], {
+    cwd: root,
+    env: { ...process.env, SUPABASE_URL: 'https://project.supabase.co', SUPABASE_ANON_KEY: 'sb_publishable_test' },
+    encoding: 'utf8',
+  });
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.deepEqual(JSON.parse(configured.stdout), { url: 'https://project.supabase.co', configured: true });
+
+  const partial = spawnSync(process.execPath, ['--input-type=module', '-e', 'import "./config/index.js"'], {
+    cwd: root,
+    env: { ...process.env, SUPABASE_URL: 'https://project.supabase.co', SUPABASE_ANON_KEY: '' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(partial.status, 0);
+  assert.match(partial.stderr, /must be configured together/);
+});
+
 test('Stripe configuration defaults safely and validates seller country codes', () => {
   const stripe = spawnSync(process.execPath, [
     '--input-type=module',

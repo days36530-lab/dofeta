@@ -17,6 +17,7 @@ import { createSessionToken, hashPassword, hashSessionToken, sameOriginRequest, 
 import { prepareSellerOrders } from "./src/payments/checkout.js";
 import { PaymentStore } from "./src/payments/paymentStore.js";
 import { StripeGateway } from "./src/payments/stripeGateway.js";
+import { SupabasePhoneAuth, isE164Phone, isSmsOtp } from "./src/payments/supabasePhoneAuth.js";
 
 // ================= НАСТРОЙКИ (меняйте здесь) =================
 // Админка живёт на отдельном сайте (порт ADMIN_PORT) и по умолчанию открывается только с этого компьютера.
@@ -54,6 +55,9 @@ const postgresStore = config.databaseBackend === "supabase" ? new PostgresStore(
 const financePool = config.supabaseDbUrl ? new Pool({ connectionString: config.supabaseDbUrl, max: 5, connectionTimeoutMillis: 5000 }) : null;
 const paymentStore = financePool ? new PaymentStore(financePool) : null;
 const stripeGateway = config.stripeSecretKey ? new StripeGateway(new Stripe(config.stripeSecretKey)) : null;
+const phoneAuth = config.supabaseUrl && config.supabaseAnonKey
+  ? new SupabasePhoneAuth({ url: config.supabaseUrl, anonKey: config.supabaseAnonKey })
+  : null;
 const catalogSubscribers = new Set();
 const notifyCatalogChanged = () => {
   for (const response of catalogSubscribers) {
@@ -133,9 +137,19 @@ const userFromSession = async req => {
   if (!token || !authReady()) return null;
   return paymentStore.findUserBySession(hashSessionToken(token));
 };
+const publicUser = user => user ? {
+  id: user.id,
+  email: user.email,
+  name: user.display_name,
+  profileMode: user.profile_mode || "standard",
+  profilePublic: user.profile_public === true,
+} : null;
+const sellerProfilesFor = products => authReady()
+  ? paymentStore.getPublicSellerProfiles(products.map(product => product.sellerUserId || product.authorUserId).filter(Boolean))
+  : Promise.resolve(new Map());
 const paymentReady = () => !!(authReady() && stripeGateway
   && (config.stripeMode === "test" || (config.stripeLivePaymentsEnabled && config.authEmailVerificationEnabled)));
-const paymentErrorCode = error => error?.code === "42P01" ? "PAYMENTS_MIGRATION_REQUIRED" : "PAYMENT_SERVICE_UNAVAILABLE";
+const paymentErrorCode = error => ["42P01", "42703"].includes(error?.code) ? "PAYMENTS_MIGRATION_REQUIRED" : "PAYMENT_SERVICE_UNAVAILABLE";
 const baseUrl = () => config.appBaseUrl || (config.nodeEnv === "production" ? "" : `http://localhost:${mainPort}`);
 
 // ---- вход админа: пароль задан в начале файла (ADMIN_PASSWORD) ----
@@ -193,8 +207,12 @@ const rawBody = (req, limit = config.maxBodyBytes) => new Promise((ok, no) => {
   req.on("end", () => { if (!settled) ok(Buffer.concat(chunks)); });
   req.on("error", error => { if (!settled) no(error); });
 });
-const publicItem = (it, uid) => {
-  const { owner, ownerId, sellerUserId, deliveryUrl, html, css, js, files, editKeyHash, editKey, ...rest } = it;
+const publicItem = (it, uid, sellerProfiles = new Map()) => {
+  const { owner, ownerId, sellerUserId, authorUserId, deliveryUrl, html, css, js, files, editKeyHash, editKey, ...rest } = it;
+  const profileId = sellerUserId || authorUserId;
+  const publicName = profileId ? sellerProfiles.get(String(profileId)) || "Анонимный продавец" : "";
+  if (sellerUserId) rest.o = publicName;
+  if (authorUserId) rest.by = publicName;
   return { ...rest, hasDelivery: !!deliveryUrl, filesCount: files?.length || 0, mine: !!uid && (owner ?? ownerId) === uid };
 };
 const validDeliveryUrl = value => {
@@ -389,10 +407,113 @@ const mainServer = http.createServer(async (req, res) => {
       }
     }
 
+    if (p === "/api/auth/phone/start" && req.method === "POST") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      if (!phoneAuth) return send(res, 503, { error: "PHONE_AUTH_NOT_CONFIGURED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      if (!allowRate(`phone-otp-ip:${ip}`, 5, 15 * 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const b = await body(req), phone = String(b.phone || "").trim();
+      if (!isE164Phone(phone)) return send(res, 400, { error: "PHONE_INVALID" });
+      const phoneKey = crypto.createHash("sha256").update(phone).digest("hex");
+      if (!allowRate(`phone-otp:${phoneKey}`, 3, 15 * 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const profileMode = String(b.profileMode || "");
+      const name = String(b.name || "").trim().slice(0, 60);
+      if (!["standard", "anonymous"].includes(profileMode) || (profileMode === "standard" && !name)) {
+        return send(res, 400, { error: "PROFILE_INVALID" });
+      }
+      try {
+        await paymentStore.checkPhoneAuthSchema();
+        await phoneAuth.sendOtp(phone);
+        return send(res, 200, { ok: true });
+      } catch (error) {
+        if (error.code === "42P01" || error.code === "42703") {
+          return send(res, 503, { error: "PAYMENTS_MIGRATION_REQUIRED" });
+        }
+        const code = error.message === "SUPABASE_RATE_LIMIT" ? "RATE_LIMIT"
+          : error.message === "OTP_SEND_FAILED" ? "OTP_SEND_FAILED" : "SUPABASE_AUTH_UNAVAILABLE";
+        console.error("[DofETA] Phone OTP request failed:", code);
+        return send(res, code === "RATE_LIMIT" ? 429 : 503, { error: code });
+      }
+    }
+    if (p === "/api/auth/phone/verify" && req.method === "POST") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      if (!phoneAuth) return send(res, 503, { error: "PHONE_AUTH_NOT_CONFIGURED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      if (!allowRate(`phone-verify-ip:${ip}`, 10, 15 * 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const b = await body(req), phone = String(b.phone || "").trim(), token = String(b.code || "").trim();
+      if (!isE164Phone(phone) || !isSmsOtp(token)) return send(res, 400, { error: "OTP_INVALID" });
+      const phoneKey = crypto.createHash("sha256").update(phone).digest("hex");
+      if (!allowRate(`phone-verify:${phoneKey}`, 8, 15 * 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      let identity;
+      try {
+        identity = await phoneAuth.verifyOtp(phone, token);
+      } catch (error) {
+        const code = error.message === "OTP_INVALID" ? "OTP_INVALID"
+          : error.message === "SUPABASE_RATE_LIMIT" ? "RATE_LIMIT" : "SUPABASE_AUTH_UNAVAILABLE";
+        if (code !== "OTP_INVALID") console.error("[DofETA] Phone OTP verification failed:", code);
+        return send(res, code === "OTP_INVALID" ? 401 : code === "RATE_LIMIT" ? 429 : 503, { error: code });
+      }
+      let user = await paymentStore.findUserBySupabaseId(identity.id);
+      if (user && user.phone_e164 !== identity.phone) return send(res, 409, { error: "PHONE_ACCOUNT_CONFLICT" });
+      if (!user) {
+        const profileMode = String(b.profileMode || "");
+        const name = profileMode === "anonymous"
+          ? `Псевдоним-${crypto.randomInt(100000, 1000000)}`
+          : String(b.name || "").trim().slice(0, 60);
+        if (!["standard", "anonymous"].includes(profileMode) || !name) return send(res, 400, { error: "PROFILE_INVALID" });
+        try {
+          user = await paymentStore.createPhoneUser({
+            supabaseUserId: identity.id,
+            phone: identity.phone,
+            name,
+            profileMode,
+            profilePublic: b.profilePublic === true,
+          });
+        } catch (error) {
+          if (error.code === "23505" || error.message === "PHONE_ACCOUNT_CONFLICT") return send(res, 409, { error: "PHONE_ACCOUNT_CONFLICT" });
+          if (error.code === "42P01" || error.code === "42703") return send(res, 503, { error: "PAYMENTS_MIGRATION_REQUIRED" });
+          throw error;
+        }
+      }
+      const session = createSessionToken();
+      await paymentStore.createSession({ tokenHash: hashSessionToken(session), userId: user.id, expiresAt: new Date(Date.now() + 30 * 86400_000) });
+      res.setHeader("Set-Cookie", sessionCookie(session, config.nodeEnv === "production"));
+      return send(res, 200, { user: publicUser(user) });
+    }
+    if (p === "/api/auth/profile" && req.method === "POST") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      const user = await userFromSession(req);
+      if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      if (!allowRate(`auth-profile:${user.id}`, 10, 60 * 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const b = await body(req), name = String(b.name || "").trim().slice(0, 60);
+      if (!name || typeof b.profilePublic !== "boolean") return send(res, 400, { error: "PROFILE_INVALID" });
+      const updated = await paymentStore.updateUserProfile(user.id, { displayName: name, profilePublic: b.profilePublic });
+      if (!updated) return send(res, 404, { error: "AUTH_REQUIRED" });
+      notifyCatalogChanged();
+      return send(res, 200, { user: publicUser(updated) });
+    }
+    if (p === "/api/auth/contact-email" && req.method === "POST") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      const user = await userFromSession(req);
+      if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      if (!allowRate(`auth-email:${user.id}`, 5, 60 * 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const b = await body(req), email = String(b.email || "").trim().toLowerCase();
+      if (!validAccountEmail(email)) return send(res, 400, { error: "EMAIL_INVALID" });
+      try {
+        const updated = await paymentStore.updateUserEmail(user.id, email);
+        if (!updated) return send(res, 404, { error: "AUTH_REQUIRED" });
+        return send(res, 200, { user: publicUser(updated) });
+      } catch (error) {
+        if (error.code === "23505") return send(res, 409, { error: "ACCOUNT_ALREADY_EXISTS" });
+        throw error;
+      }
+    }
     if (p === "/api/auth/me" && req.method === "GET") {
       if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
       const user = await userFromSession(req);
-      return send(res, 200, { user: user ? { id: user.id, email: user.email, name: user.display_name } : null });
+      return send(res, 200, { user: publicUser(user) });
     }
     if (p === "/api/auth/register" && req.method === "POST") {
       if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
@@ -412,7 +533,7 @@ const mainServer = http.createServer(async (req, res) => {
       const token = createSessionToken();
       await paymentStore.createSession({ tokenHash: hashSessionToken(token), userId: user.id, expiresAt: new Date(Date.now() + 30 * 86400_000) });
       res.setHeader("Set-Cookie", sessionCookie(token, config.nodeEnv === "production"));
-      return send(res, 201, { user: { id: user.id, email: user.email, name: user.display_name }, emailVerified: false });
+      return send(res, 201, { user: publicUser(user), emailVerified: false });
     }
     if (p === "/api/auth/login" && req.method === "POST") {
       if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
@@ -426,7 +547,7 @@ const mainServer = http.createServer(async (req, res) => {
       const token = createSessionToken();
       await paymentStore.createSession({ tokenHash: hashSessionToken(token), userId: user.id, expiresAt: new Date(Date.now() + 30 * 86400_000) });
       res.setHeader("Set-Cookie", sessionCookie(token, config.nodeEnv === "production"));
-      return send(res, 200, { user: { id: user.id, email: user.email, name: user.display_name }, emailVerified: false });
+      return send(res, 200, { user: publicUser(user), emailVerified: false });
     }
     if (p === "/api/auth/logout" && req.method === "POST") {
       if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
@@ -463,6 +584,7 @@ const mainServer = http.createServer(async (req, res) => {
       if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
       const user = await userFromSession(req);
       if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      if (!user.email) return send(res, 400, { error: "EMAIL_REQUIRED_FOR_CONNECT" });
       const userScopes = new Set([...scopesFor(user.id, ip), ...await paymentStore.getBanScopes(user.id)]);
       if (userScopes.has("site")) return send(res, 403, { error: "SITE_ACCESS_DISABLED" });
       if (userScopes.has("sell")) return send(res, 403, { error: "SELLING_DISABLED" });
@@ -498,6 +620,10 @@ const mainServer = http.createServer(async (req, res) => {
       const b = await body(req), productIds = [...new Set((Array.isArray(b.items) ? b.items : []).map(item => String(item?.id || "")))];
       const products = await paymentStore.getProductsByIds(productIds);
       if (products.some(product => hiddenOwners().has(ownerOf(product)) && ownerOf(product) !== user.id)) return send(res, 409, { error: "PRODUCT_NOT_PURCHASABLE" });
+      const sellerProfiles = await sellerProfilesFor(products);
+      const visibleProducts = products.map(product => product.sellerUserId
+        ? { ...product, o: sellerProfiles.get(String(product.sellerUserId)) || "Анонимный продавец" }
+        : product);
       const sellerIds = [...new Set(products.map(product => String(product.sellerUserId || "")).filter(Boolean))];
       const sellerBans = await Promise.all(sellerIds.map(sellerId => paymentStore.getBanScopes(sellerId)));
       if (sellerBans.some(scopes => scopes.includes("site") || scopes.includes("sell"))) return send(res, 409, { error: "SELLER_NOT_READY" });
@@ -514,7 +640,7 @@ const mainServer = http.createServer(async (req, res) => {
       }
       let groups;
       try {
-        groups = prepareSellerOrders(b.items, products, accounts, await paymentStore.getCommissionBps());
+        groups = prepareSellerOrders(b.items, visibleProducts, accounts, await paymentStore.getCommissionBps());
       } catch (error) {
         const code = error.message;
         const status = code === "SELLER_NOT_READY" ? 409 : 400;
@@ -545,7 +671,7 @@ const mainServer = http.createServer(async (req, res) => {
         const checkout = order.checkoutSessionId
           ? await stripeGateway.retrieveCheckoutSession(order.checkoutSessionId)
           : await stripeGateway.createCheckoutSession({
-            order, customerEmail: user.email,
+            order, customerEmail: user.phone_auth ? undefined : user.email,
             successUrl: `${baseUrl()}/pages/my.html?payment=return&order=${encodeURIComponent(order.id)}`,
             cancelUrl: `${baseUrl()}/market.html#cart`,
           });
@@ -591,9 +717,12 @@ const mainServer = http.createServer(async (req, res) => {
       const productOwner = account?.id || uid;
       if (!productOwner && !uid) return send(res, 401, { error: "AUTH_REQUIRED" });
       touch(req);
+      const products = db.products.filter(x => ownerOf(x) === productOwner);
+      const projects = db.projects.filter(x => ownerOf(x) === uid);
+      const sellerProfiles = await sellerProfilesFor([...products, ...projects]);
       return send(res, 200, {
-        projects: db.projects.filter(x => ownerOf(x) === uid).map(x => publicItem(x, uid)),
-        products: db.products.filter(x => ownerOf(x) === productOwner).map(x => publicItem(x, productOwner))
+        projects: projects.map(x => publicItem(x, uid, sellerProfiles)),
+        products: products.map(x => publicItem(x, productOwner, sellerProfiles))
       });
     }
     if (p === "/api/settings" && req.method === "GET") return send(res, 200, { feeBps: settings.feeBps });
@@ -619,7 +748,7 @@ const mainServer = http.createServer(async (req, res) => {
       const project = db.projects.find(x => x.id === sourceMatch[1]);
       if (!project) return send(res, 404, { error: "PROJECT_NOT_FOUND" });
       if (!validProjectKey(project, req.headers["x-project-key"])) return send(res, 403, { error: "PROJECT_EDIT_KEY_REQUIRED" });
-      const { owner, editKeyHash, ...source } = project;
+      const { owner, authorUserId, editKeyHash, ...source } = project;
       return send(res, 200, source);
     }
 
@@ -641,26 +770,29 @@ const mainServer = http.createServer(async (req, res) => {
       const col = m[1], id = m[2], idKey = col === "products" ? "ownerId" : "owner";
       if (req.method === "GET" && col === "products" && id) {
         const product = db.products.find(x => x.id === id);
-        if (product) return send(res, 200, publicItem(product, uid));
+        if (product) return send(res, 200, publicItem(product, uid, await sellerProfilesFor([product])));
         const projectId = id.startsWith("project-") ? id.slice(8) : "";
         const project = projectId && db.projects.find(x => x.id === projectId);
         if (!project || (hiddenOwners().has(ownerOf(project)) && ownerOf(project) !== uid)) return send(res, 404, { error: "Не найдено" });
+        const projectProfiles = await sellerProfilesFor([project]);
         return send(res, 200, {
           id: "project-" + project.id, sourceId: project.id, sourceType: "project",
           n: project.name, d: project.desc || "Проект, опубликованный из редактора",
           pr: Math.max(0, Number(project.price) || 0), l: "HTML / CSS / JS", multi: false, max: 1,
-          v: "", demo: "", o: project.by || "аноним", mine: ownerOf(project) === uid, at: project.at || 0
+          v: "", demo: "", o: project.authorUserId ? projectProfiles.get(String(project.authorUserId)) || "Анонимный продавец" : project.by || "аноним", mine: ownerOf(project) === uid, at: project.at || 0
         });
       }
       if (req.method === "GET" && !id) {
         const hid = hiddenOwners(), list = db[col].filter(x => !hid.has(ownerOf(x)) || ownerOf(x) === uid);
         touch(req);
+        const sourceProjects = col === "products" ? db.projects.filter(x => !hid.has(ownerOf(x)) || ownerOf(x) === uid) : [];
+        const sellerProfiles = await sellerProfilesFor([...list, ...sourceProjects]);
         // Витрина магазина объединяет самостоятельные товары и проекты из редактора.
-        const mapped = col === "products" ? db.projects.filter(x => !hid.has(ownerOf(x)) || ownerOf(x) === uid).map(x => ({
+        const mapped = col === "products" ? sourceProjects.map(x => ({
           id: "project-" + x.id, sourceId: x.id, sourceType: "project", n: x.name, d: x.desc || "Проект, опубликованный из редактора",
-          pr: Math.max(0, Number(x.price) || 0), l: "HTML / CSS / JS", multi: false, max: 1, v: "", demo: "", o: x.by || "аноним", ownerId: ownerOf(x), mine: ownerOf(x) === uid, at: x.at || 0
+          pr: Math.max(0, Number(x.price) || 0), l: "HTML / CSS / JS", multi: false, max: 1, v: "", demo: "", o: x.authorUserId ? sellerProfiles.get(String(x.authorUserId)) || "Анонимный продавец" : x.by || "аноним", ownerId: ownerOf(x), mine: ownerOf(x) === uid, at: x.at || 0
         })) : [];
-        const catalog = [...list.map(x => publicItem(x, uid)), ...mapped];
+        const catalog = [...list.map(x => publicItem(x, uid, sellerProfiles)), ...mapped];
         const result = filterCatalog(catalog, Object.fromEntries(url.searchParams));
         return send(res, 200, {
           projects: result.items,
@@ -670,8 +802,10 @@ const mainServer = http.createServer(async (req, res) => {
       }
       if (req.method === "POST" && id) {
         const account = col === "products" ? await userFromSession(req) : null;
+        const projectAccount = col === "projects" ? await userFromSession(req) : null;
+        const authenticatedAccount = account || projectAccount;
         const ownerId = col === "products" ? (account?.id || uid) : uid;
-        if (account && !sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+        if (authenticatedAccount && !sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
         if (!ownerId) return send(res, account ? 401 : 400, { error: account ? "AUTH_REQUIRED" : "Включите localStorage в браузере" });
         if (sc.has("sell") || scopesFor(ownerId, ip).has("sell")) return send(res, 403, { error: "Вам запрещено публиковать и продавать на этом сайте" });
         const b = await body(req, col === "projects" ? config.maxProjectBodyBytes : config.maxBodyBytes), old = db[col].find(x => x.id === id);
@@ -685,8 +819,11 @@ const mainServer = http.createServer(async (req, res) => {
         let item;
         if (col === "products") {
           const pr = Math.round(Number(b.pr) * 100) / 100, n = String(b.n || "").trim().slice(0, 100), o = String(b.o || "").trim().slice(0, 60), demo = String(b.demo || "");
+          const sellerName = account
+            ? account.profile_public ? String(account.display_name || "Продавец").slice(0, 60) : "Анонимный продавец"
+            : o;
           const deliveryUrl = String(b.deliveryUrl || "").trim();
-          if (!n || !o) return send(res, 400, { error: "Нужны название и имя" });
+          if (!n || !sellerName) return send(res, 400, { error: "Нужны название и имя" });
           if (!(pr >= 0.5 && pr <= 10000)) return send(res, 400, { error: "Цена от $0.50 до $10000" });
           if (demo && !/^https:\/\/\S+$/.test(demo)) return send(res, 400, { error: "Ссылка должна начинаться с https://" });
           if (account && !validDeliveryUrl(deliveryUrl)) return send(res, 400, { error: "DELIVERY_URL_REQUIRED" });
@@ -694,7 +831,7 @@ const mainServer = http.createServer(async (req, res) => {
           const max = Math.min(10, Math.max(1, Math.floor(Number(b.max)) || 1));
           item = {
             id, n, d: String(b.d || "").slice(0, 1000), pr, l: String(b.l || "").slice(0, 40),
-            multi: max > 1, max, v: String(b.v || "").slice(0, 20), demo, o, ownerId,
+            multi: max > 1, max, v: String(b.v || "").slice(0, 20), demo, o: sellerName, ownerId,
             ...(account ? { sellerUserId: account.id, deliveryUrl } : {}),
             at: Date.now(),
           };
@@ -707,7 +844,20 @@ const mainServer = http.createServer(async (req, res) => {
           } : b;
           const validation = validateProjectPayload(projectPayload);
           if (!validation.valid) return send(res, 400, { error: "PROJECT_VALIDATION_FAILED", details: validation.errors });
-          item = { ...projectPayload, id, name: String(b.name).trim().slice(0, 100), by: String(b.by || "аноним").slice(0, 60), owner: uid, at: Date.now() };
+          const authorUserId = old?.authorUserId || projectAccount?.id;
+          let by = String(b.by || "аноним").slice(0, 60);
+          if (authorUserId) {
+            by = projectAccount?.id === authorUserId
+              ? projectAccount.profile_public ? String(projectAccount.display_name || "Продавец").slice(0, 60) : "Анонимный продавец"
+              : old?.by || "Анонимный продавец";
+          }
+          item = {
+            ...projectPayload, id, name: String(b.name).trim().slice(0, 100), by, owner: uid, at: Date.now(),
+            ...(authorUserId ? { authorUserId } : {}),
+          };
+          delete item.sellerUserId;
+          delete item.authorUserId;
+          if (authorUserId) item.authorUserId = authorUserId;
           item.editKeyHash = old?.editKeyHash || projectKeyHash(b.editKey);
           delete item.editKey; delete item.ownerId; delete item.mine;
         }
@@ -734,6 +884,7 @@ const mainServer = http.createServer(async (req, res) => {
     serveStatic(pub, p, res, "editor.html");
   } catch (e) {
     if (e.message === "IDEMPOTENCY_CONFLICT") return send(res, 409, { error: e.message });
+    if (e.code === "42P01" || e.code === "42703") return send(res, 503, { error: "PAYMENTS_MIGRATION_REQUIRED" });
     const financialRoute = p.startsWith("/api/auth/") || p.startsWith("/api/connect/")
       || p.startsWith("/api/checkout/") || p.startsWith("/api/me/orders");
     if (financialRoute) {

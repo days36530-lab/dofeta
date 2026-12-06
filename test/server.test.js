@@ -55,6 +55,12 @@ test('payment APIs fail closed without Supabase and Stripe configuration', async
   const account = await fetch(srv.base + '/api/auth/me');
   assert.equal(account.status, 503);
   assert.equal((await account.json()).error, 'AUTH_DATABASE_REQUIRED');
+  const phoneStart = await fetch(srv.base + '/api/auth/phone/start', {
+    method: 'POST', headers: { Origin: srv.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone: '+14155552671', profileMode: 'anonymous' }),
+  });
+  assert.equal(phoneStart.status, 503);
+  assert.equal((await phoneStart.json()).error, 'AUTH_DATABASE_REQUIRED');
   const checkout = await fetch(srv.base + '/api/checkout/sessions', {
     method: 'POST', headers: { Origin: srv.base, 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [] }),
   });
@@ -197,6 +203,26 @@ test('projects: publishes and serves nested VFS files and entry page', async () 
   assert.equal(preview.project.entry, 'site/index.html');
   assert.ok(preview.project.files.some(file => file.path === 'site/css/style.css'));
   assert.equal('owner' in preview.project, false);
+});
+
+test('guest projects cannot forge private phone-profile identity fields', async () => {
+  const response = await api(srv, A, 'POST', '/api/projects/forged-profile', {
+    ...project, authorUserId: 'private-account-id', sellerUserId: 'private-account-id',
+  });
+  assert.equal(response.status, 200);
+
+  const source = await fetch(srv.base + '/api/projects/forged-profile/source', {
+    headers: { 'X-Project-Key': project.editKey },
+  });
+  assert.equal(source.status, 200);
+  const sourceBody = await source.json();
+  assert.equal('authorUserId' in sourceBody, false);
+  assert.equal('sellerUserId' in sourceBody, false);
+
+  const catalogItem = await (await fetch(srv.base + '/api/products/project-forged-profile')).json();
+  assert.equal(catalogItem.o, 'tester');
+  assert.equal('authorUserId' in catalogItem, false);
+  assert.equal('sellerUserId' in catalogItem, false);
 });
 
 test('project publish body limit permits JSON payloads larger than the general API limit', async () => {

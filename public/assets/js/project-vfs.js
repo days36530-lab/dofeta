@@ -49,8 +49,12 @@
     }
     return `<!doctype html><html><head><meta charset="utf-8">${links}</head><body>${html}${scripts}</body></html>`;
   };
+  const emptyProject = () => ({ id: null, name: 'Новый проект', desc: '', price: 0, entry: 'index.html', files: [] });
   function migrate(project = {}) {
-    const existing = Array.isArray(project.files) && project.files.some(file => typeof file?.path === 'string');
+    const existing = Array.isArray(project.files) && (
+      project.files.some(file => typeof file?.path === 'string')
+      || (project.files.length === 0 && safePath(project.entry))
+    );
     let files;
     if (existing) {
       files = project.files.map(file => {
@@ -91,5 +95,5 @@
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return Promise.resolve(bytes);
   }
-  window.DofetaVfs = { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, TEXT_EXT, ignored, safePath, resolvePath, mime, migrate, textFile, readFile };
+  window.DofetaVfs = { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, TEXT_EXT, ignored, safePath, resolvePath, mime, emptyProject, migrate, textFile, readFile };
 })();

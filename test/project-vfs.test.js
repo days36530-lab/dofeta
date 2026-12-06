@@ -24,6 +24,14 @@ test('legacy project data migrates into index, style and script VFS files', () =
   assert.equal(migrated.files[3].type, 'binary');
 });
 
+test('legacy project with an empty file list still migrates its source fields', () => {
+  const { DofetaVfs } = browserModule('public/assets/js/project-vfs.js');
+  const migrated = DofetaVfs.migrate({ html: '<h1>Legacy</h1>', files: [] });
+
+  assert.equal(migrated.files[0].path, 'index.html');
+  assert.match(migrated.files[0].content, /<h1>Legacy<\/h1>/);
+});
+
 test('VFS entry prefers a saved HTML entry, then root index, then first HTML file', () => {
   const { DofetaVfs } = browserModule('public/assets/js/project-vfs.js');
   const file = path => ({ path, type: 'text', content: '' });
@@ -42,6 +50,17 @@ test('VFS entry prefers a saved HTML entry, then root index, then first HTML fil
     entry: '../invalid.html',
     files: [file('about.html'), file('index.html')]
   }).entry, 'index.html');
+});
+
+test('new projects start with an empty VFS and a default index entry', () => {
+  const { DofetaVfs } = browserModule('public/assets/js/project-vfs.js');
+  const project = DofetaVfs.emptyProject();
+  const migrated = DofetaVfs.migrate(project);
+
+  assert.equal(project.id, null);
+  assert.equal(project.name, 'Новый проект');
+  assert.equal(migrated.entry, 'index.html');
+  assert.deepEqual(Array.from(migrated.files), []);
 });
 
 test('starter template loads the archive project as text while excluding its README', async () => {

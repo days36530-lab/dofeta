@@ -8,6 +8,17 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 loadEnvFile(path.join(root, '.env'));
 
 const supabaseDbUrl = String(process.env.SUPABASE_DB_URL || '').trim();
+const supabaseUrl = String(process.env.SUPABASE_URL || '').trim();
+const supabaseAnonKey = String(process.env.SUPABASE_ANON_KEY || '').trim();
+if (!!supabaseUrl !== !!supabaseAnonKey) throw new Error('SUPABASE_URL and SUPABASE_ANON_KEY must be configured together');
+if (supabaseUrl) {
+  let parsed;
+  try { parsed = new URL(supabaseUrl); } catch { throw new Error('SUPABASE_URL must be an absolute URL'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
+    throw new Error('SUPABASE_URL must be an HTTP(S) project origin without credentials, path, query, or fragment');
+  }
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') throw new Error('SUPABASE_URL must use HTTPS in production');
+}
 const databaseBackend = String(process.env.DATA_BACKEND || (supabaseDbUrl ? 'supabase' : 'json')).trim().toLowerCase();
 if (!['json', 'supabase'].includes(databaseBackend)) throw new Error('DATA_BACKEND must be "json" or "supabase"');
 if (databaseBackend === 'supabase' && !supabaseDbUrl) throw new Error('SUPABASE_DB_URL is required when DATA_BACKEND=supabase');
@@ -31,6 +42,8 @@ export const config = {
   adminHost: process.env.ADMIN_HOST || '127.0.0.1',
   databaseBackend,
   supabaseDbUrl,
+  supabaseUrl,
+  supabaseAnonKey,
   stripeSecretKey,
   stripeMode: stripeSecretKey.startsWith('sk_live_') ? 'live' : 'test',
   stripeLivePaymentsEnabled: String(process.env.STRIPE_LIVE_PAYMENTS_ENABLED || '').toLowerCase() === 'true',

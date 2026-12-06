@@ -33,6 +33,8 @@ Stripe Connect Express и hosted Checkout-код реализованы, но ф
 
 Для Stripe дополнительно примените `migrations/002_stripe_payments.sql`; настройте серверные секреты Stripe и webhook по инструкции `docs/DEPLOY.md`. Не включайте live-режим до проверки тестового checkout.
 
+Для регистрации по телефону после миграции 002 примените `migrations/003_phone_auth_privacy.sql`, включите Phone Auth и SMS-провайдера в Supabase, затем задайте `SUPABASE_URL` и `SUPABASE_ANON_KEY` в окружении сервера. Без SMS-провайдера телефонные коды отправляться не будут; подробная настройка — в `docs/DEPLOY.md`.
+
 Перед импортом существующих данных сделайте `npm run backup`, выполните dry run через `npm run db:import`, затем применяйте импорт только с проверенной папкой резервной копии: `npm run db:import -- --apply --backup-dir=backups/<папка>`. Импорт остановится, если таблица Supabase уже содержит записи.
 
 ## Запуск проектов

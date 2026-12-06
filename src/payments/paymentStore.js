@@ -7,6 +7,13 @@ export class PaymentStore {
     await this.pool.query('SELECT 1');
   }
 
+  async checkPhoneAuthSchema() {
+    await this.pool.query(
+      `SELECT supabase_user_id, phone_e164, profile_mode, profile_public
+       FROM public.dofeta_auth_users LIMIT 0`,
+    );
+  }
+
   async getProductsByIds(ids) {
     const result = await this.pool.query(
       `SELECT data FROM public.dofeta_records
@@ -44,11 +51,73 @@ export class PaymentStore {
 
   async findUserByEmail(email) {
     const result = await this.pool.query(
-      `SELECT id, email, display_name, password_salt, password_hash
+      `SELECT id, email, display_name, password_salt, password_hash,
+              profile_mode, profile_public
        FROM public.dofeta_auth_users WHERE email = $1`,
       [email],
     );
     return result.rows[0] || null;
+  }
+
+  async findUserBySupabaseId(supabaseUserId) {
+    const result = await this.pool.query(
+      `SELECT id, email, display_name, supabase_user_id, phone_e164,
+              profile_mode, profile_public
+       FROM public.dofeta_auth_users WHERE supabase_user_id = $1`,
+      [supabaseUserId],
+    );
+    return result.rows[0] || null;
+  }
+
+  async createPhoneUser({ supabaseUserId, phone, name, profileMode, profilePublic }) {
+    const inserted = await this.pool.query(
+      `INSERT INTO public.dofeta_auth_users
+         (id, email, display_name, password_salt, password_hash, supabase_user_id, phone_e164, profile_mode, profile_public)
+       VALUES ($1, NULL, $2, NULL, NULL, $1, $3, $4, $5)
+       ON CONFLICT (supabase_user_id) DO NOTHING
+       RETURNING id, email, display_name, profile_mode, profile_public`,
+      [supabaseUserId, name, phone, profileMode, profilePublic],
+    );
+    if (inserted.rowCount) return inserted.rows[0];
+    const existing = await this.findUserBySupabaseId(supabaseUserId);
+    if (!existing || existing.phone_e164 !== phone) throw new Error('PHONE_ACCOUNT_CONFLICT');
+    return existing;
+  }
+
+  async updateUserProfile(userId, { displayName, profilePublic }) {
+    const result = await this.pool.query(
+      `UPDATE public.dofeta_auth_users
+       SET display_name = $2, profile_public = $3
+       WHERE id = $1
+       RETURNING id, email, display_name, profile_mode, profile_public`,
+      [userId, displayName, profilePublic],
+    );
+    return result.rows[0] || null;
+  }
+
+  async updateUserEmail(userId, email) {
+    const result = await this.pool.query(
+      `UPDATE public.dofeta_auth_users
+       SET email = $2
+       WHERE id = $1
+       RETURNING id, email, display_name, profile_mode, profile_public`,
+      [userId, email],
+    );
+    return result.rows[0] || null;
+  }
+
+  async getPublicSellerProfiles(userIds) {
+    const ids = [...new Set(userIds.map(String).filter(Boolean))];
+    if (!ids.length) return new Map();
+    const result = await this.pool.query(
+      `SELECT id, display_name, profile_public
+       FROM public.dofeta_auth_users WHERE id = ANY($1::text[])`,
+      [ids],
+    );
+    return new Map(result.rows.map(row => [
+      String(row.id),
+      row.profile_public ? String(row.display_name || 'Продавец') : 'Анонимный продавец',
+    ]));
   }
 
   async createSession({ tokenHash, userId, expiresAt }) {
@@ -62,7 +131,8 @@ export class PaymentStore {
 
   async findUserBySession(tokenHash) {
     const result = await this.pool.query(
-      `SELECT u.id, u.email, u.display_name
+      `SELECT u.id, u.email, u.display_name, u.profile_mode, u.profile_public,
+              (u.supabase_user_id IS NOT NULL) AS phone_auth
        FROM public.dofeta_auth_sessions s
        JOIN public.dofeta_auth_users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.expires_at > now()`,

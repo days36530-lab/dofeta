@@ -26,10 +26,9 @@ export class StripeGateway {
   }
 
   createCheckoutSession({ order, customerEmail, successUrl, cancelUrl }) {
-    return this.stripe.checkout.sessions.create({
+    const params = {
       mode: 'payment',
       payment_method_types: ['card'],
-      customer_email: customerEmail,
       client_reference_id: order.id,
       line_items: order.items.map(item => ({
         quantity: item.quantity,
@@ -47,7 +46,9 @@ export class StripeGateway {
       metadata: { orderId: order.id, sellerId: order.sellerId },
       success_url: successUrl,
       cancel_url: cancelUrl,
-    }, { idempotencyKey: `checkout:${order.id}` });
+    };
+    if (customerEmail) params.customer_email = customerEmail;
+    return this.stripe.checkout.sessions.create(params, { idempotencyKey: `checkout:${order.id}` });
   }
 
   retrieveCheckoutSession(id) {
