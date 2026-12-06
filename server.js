@@ -1,8 +1,10 @@
-// 多夫ETA: сервер без зависимостей (Node 18+). Статика + маленькая JSON-база в папке data/.
+// 多夫ETA: Node 18+ сервер с JSON- или Supabase PostgreSQL-хранилищем.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { Pool } from "pg";
+import Stripe from "stripe";
 import { fileURLToPath } from "node:url";
 import { config } from "./config/index.js";
 import { allowRate } from "./src/lib/rateLimit.js";
@@ -10,6 +12,11 @@ import { validateProjectPayload } from "./src/security/projectValidator.js";
 import { clientIp } from "./src/lib/clientIp.js";
 import { filterCatalog } from "./src/lib/catalog.js";
 import { resolveAdminPassword, verifyAdminPassword } from "./src/lib/adminSecret.js";
+import { PostgresStore } from "./src/lib/postgresStore.js";
+import { createSessionToken, hashPassword, hashSessionToken, sameOriginRequest, sessionCookie, clearedSessionCookie, validAccountEmail, validPassword, verifyPassword } from "./src/payments/auth.js";
+import { prepareSellerOrders } from "./src/payments/checkout.js";
+import { PaymentStore } from "./src/payments/paymentStore.js";
+import { StripeGateway } from "./src/payments/stripeGateway.js";
 
 // ================= НАСТРОЙКИ (меняйте здесь) =================
 // Админка живёт на отдельном сайте (порт ADMIN_PORT) и по умолчанию открывается только с этого компьютера.
@@ -32,21 +39,104 @@ try { ADMIN_PASSWORD = resolveAdminPassword({ dataDir }); } catch (e) { console.
 const PORT = config.port;   // не 7000: на Mac этот порт занимает AirPlay
 let mainPort = Number(PORT);
 
-// ---- база данных: по одному JSON-файлу на коллекцию, запись атомарная ----
+// ---- локальная JSON-база или общий Supabase PostgreSQL ----
 const defs = { projects: [], products: [], reports: [], bans: [], users: {} };
 const db = {}, files = {};
 for (const [name, empty] of Object.entries(defs)) {
   files[name] = path.join(dataDir, name + ".json");
   try { db[name] = JSON.parse(fs.readFileSync(files[name], "utf8")); } catch { db[name] = empty; }
 }
-const persist = name => { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(files[name] + ".tmp", JSON.stringify(db[name])); fs.renameSync(files[name] + ".tmp", files[name]); };
-const ownerOf = p => p.owner ?? p.ownerId;
-
-// ---- настройки (комиссия) ----
 const settingsFile = path.join(dataDir, "settings.json");
-let settings = { feeBps: 500, history: [{ bps: 500, at: Date.now(), by: "система", reason: "начальная ставка 5%" }] };
+const defaultSettings = () => ({ feeBps: 1000, history: [{ bps: 1000, at: Date.now(), by: "система", reason: "начальная ставка 10%" }] });
+let settings = defaultSettings();
 try { settings = JSON.parse(fs.readFileSync(settingsFile, "utf8")); } catch {}
-const saveSettings = () => { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(settingsFile, JSON.stringify(settings)); };
+const postgresStore = config.databaseBackend === "supabase" ? new PostgresStore(config.supabaseDbUrl) : null;
+const financePool = config.supabaseDbUrl ? new Pool({ connectionString: config.supabaseDbUrl, max: 5, connectionTimeoutMillis: 5000 }) : null;
+const paymentStore = financePool ? new PaymentStore(financePool) : null;
+const stripeGateway = config.stripeSecretKey ? new StripeGateway(new Stripe(config.stripeSecretKey)) : null;
+const catalogSubscribers = new Set();
+const notifyCatalogChanged = () => {
+  for (const response of catalogSubscribers) {
+    try { response.write("event: catalog-updated\ndata: {}\n\n"); }
+    catch { catalogSubscribers.delete(response); }
+  }
+};
+const localSave = name => {
+  if (name === "settings") {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(settingsFile, JSON.stringify(settings));
+    return;
+  }
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(files[name] + ".tmp", JSON.stringify(db[name]));
+  fs.renameSync(files[name] + ".tmp", files[name]);
+};
+const valueForCollection = name => name === "settings" ? settings : db[name];
+const replaceCollection = (name, value) => {
+  if (name === "settings") settings = value;
+  else db[name] = value;
+};
+async function persist(name) {
+  if (postgresStore) {
+    try { await postgresStore.persistCollection(name, valueForCollection(name)); }
+    catch (error) {
+      replaceCollection(name, postgresStore.getSnapshot(name));
+      throw error;
+    }
+  } else localSave(name);
+  if (["projects", "products", "bans", "settings"].includes(name)) notifyCatalogChanged();
+}
+const saveSettings = () => persist("settings");
+const ownerOf = p => p.owner ?? p.ownerId;
+function applyRemoteChange({ collection, recordId, data }) {
+  if (collection === "settings") settings = data || defaultSettings();
+  else if (collection === "users") {
+    if (data === null) delete db.users[recordId];
+    else db.users[recordId] = data;
+  } else {
+    const key = collection === "bans" ? "uid" : "id";
+    db[collection] = db[collection].filter(item => String(item[key]) !== recordId);
+    if (data !== null) db[collection].push(data);
+  }
+  if (["projects", "products", "bans", "settings"].includes(collection)) notifyCatalogChanged();
+}
+async function initializeStorage() {
+  if (!postgresStore) return;
+  await postgresStore.listen(applyRemoteChange);
+  const remote = await postgresStore.load({ settings: defaultSettings() });
+  const localHasData = Object.keys(defs).some(name =>
+    name === "users" ? Object.keys(db.users).length > 0 : db[name].length > 0,
+  ) || fs.existsSync(settingsFile);
+  if (postgresStore.remoteRowCount === 0 && localHasData) {
+    throw new Error("Supabase database is empty while local JSON data exists. Back up and import it before switching DATA_BACKEND.");
+  }
+  for (const name of Object.keys(defs)) db[name] = remote[name];
+  settings = remote.settings;
+  postgresStore.activateListener();
+}
+
+async function migrateDefaultFee() {
+  const isDefaultFivePercent = settings.feeBps === 500
+    && Array.isArray(settings.history)
+    && settings.history.length === 1
+    && settings.history[0].bps === 500
+    && settings.history[0].by === "система";
+  if (!isDefaultFivePercent) return;
+  settings.feeBps = 1000;
+  settings.history.push({ bps: 1000, at: Date.now(), by: "система", reason: "начальная ставка 10%" });
+  await saveSettings();
+}
+
+const authReady = () => !!(paymentStore && config.databaseBackend === "supabase");
+const userFromSession = async req => {
+  const token = cookie(req, "dofeta_session");
+  if (!token || !authReady()) return null;
+  return paymentStore.findUserBySession(hashSessionToken(token));
+};
+const paymentReady = () => !!(authReady() && stripeGateway
+  && (config.stripeMode === "test" || (config.stripeLivePaymentsEnabled && config.authEmailVerificationEnabled)));
+const paymentErrorCode = error => error?.code === "42P01" ? "PAYMENTS_MIGRATION_REQUIRED" : "PAYMENT_SERVICE_UNAVAILABLE";
+const baseUrl = () => config.appBaseUrl || (config.nodeEnv === "production" ? "" : `http://localhost:${mainPort}`);
 
 // ---- вход админа: пароль задан в начале файла (ADMIN_PASSWORD) ----
 const tokens = new Map(), attempts = new Map(), ADMIN_SESSION_MS = 8 * 3600e3;
@@ -65,7 +155,10 @@ const touch = (req, name) => {
   let u = db.users[uid];
   if (!u) { if (Object.keys(db.users).length > 5000) return; u = db.users[uid] = { first: Date.now() }; }
   u.last = Date.now(); u.ip = ipOf(req); if (name) u.name = String(name).slice(0, 60);
-  if (!usersTimer) usersTimer = setTimeout(() => { usersTimer = null; persist("users"); }, 5000);
+  if (!usersTimer) usersTimer = setTimeout(() => {
+    usersTimer = null;
+    persist("users").catch(error => console.error("[DofETA] Не удалось сохранить пользователей:", error));
+  }, 5000);
 };
 
 // ---- баны: scopes = "site" (весь сайт), "sell" (публикация/продажа), "buy" (покупка) ----
@@ -75,8 +168,44 @@ const hiddenOwners = () => new Set(db.bans.filter(b => b.uid && (b.scopes.includ
 
 const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
 const send = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
-const body = req => new Promise((ok, no) => { let b = ""; req.on("data", c => { b += c; if (b.length > 1e6) { no(new Error("Слишком большой проект")); req.destroy(); } }); req.on("end", () => { try { ok(JSON.parse(b || "{}")); } catch { no(new Error("Неверный JSON")); } }); });
-const publicItem = (it, uid) => { const { owner, ownerId, html, css, js, files, editKeyHash, editKey, ...rest } = it; return { ...rest, filesCount: files?.length || 0, mine: !!uid && (owner ?? ownerId) === uid }; };
+const body = (req, limit = config.maxBodyBytes) => new Promise((ok, no) => {
+  const chunks = []; let size = 0, settled = false;
+  req.on("data", chunk => {
+    size += chunk.length;
+    if (size > limit) {
+      settled = true; no(new Error("Слишком большой запрос")); req.resume(); return;
+    }
+    if (!settled) chunks.push(chunk);
+  });
+  req.on("end", () => {
+    if (settled) return;
+    try { ok(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}")); } catch { no(new Error("Неверный JSON")); }
+  });
+  req.on("error", error => { if (!settled) no(error); });
+});
+const rawBody = (req, limit = config.maxBodyBytes) => new Promise((ok, no) => {
+  const chunks = []; let size = 0, settled = false;
+  req.on("data", chunk => {
+    size += chunk.length;
+    if (size > limit) { settled = true; no(new Error("Слишком большой запрос")); req.resume(); return; }
+    if (!settled) chunks.push(chunk);
+  });
+  req.on("end", () => { if (!settled) ok(Buffer.concat(chunks)); });
+  req.on("error", error => { if (!settled) no(error); });
+});
+const publicItem = (it, uid) => {
+  const { owner, ownerId, sellerUserId, deliveryUrl, html, css, js, files, editKeyHash, editKey, ...rest } = it;
+  return { ...rest, hasDelivery: !!deliveryUrl, filesCount: files?.length || 0, mine: !!uid && (owner ?? ownerId) === uid };
+};
+const validDeliveryUrl = value => {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+};
 const bannedPage = reason => `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Доступ закрыт</title></head><body style="font:16px/1.5 sans-serif;max-width:480px;margin:15vh auto;padding:0 16px;text-align:center"><h1>Доступ закрыт</h1><p>Администратор ограничил доступ к сайту.</p>${reason ? `<p><b>Причина:</b> ${String(reason).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";")}</p>` : ""}</body></html>`;
 const reportHits = new Map();
 // Чистим устаревшие сессии админа, счётчики неудачных входов и жалоб, чтобы память не росла бесконечно.
@@ -138,15 +267,15 @@ async function adminApi(req, res, url, ip) {
   if (r === "fee" && req.method === "POST") {
     const { percent, reason } = await body(req), bps = Math.round(Number(percent) * 100);
     if (!(bps >= 0 && bps <= 3000) || !String(reason || "").trim()) return send(res, 400, { error: "Нужна ставка 0–30% и причина" });
-    settings.feeBps = bps; settings.history.push({ bps, at: Date.now(), by: "админ", reason: String(reason).trim().slice(0, 200) }); saveSettings();
+    settings.feeBps = bps; settings.history.push({ bps, at: Date.now(), by: "админ", reason: String(reason).trim().slice(0, 200) }); await saveSettings();
     return send(res, 200, { feeBps: bps });
   }
   // жалобы: закрыть / открыть заново / удалить
   let m = r.match(/^reports\/([\w-]+)$/);
   if (m) {
     const rep = db.reports.find(x => x.id === m[1]); if (!rep) return send(res, 404, { error: "Не найдено" });
-    if (req.method === "DELETE") { db.reports = db.reports.filter(x => x !== rep); persist("reports"); return send(res, 200, { ok: true }); }
-    if (req.method === "POST") { const { status } = await body(req); rep.status = status === "new" ? "new" : "done"; persist("reports"); return send(res, 200, { ok: true }); }
+    if (req.method === "DELETE") { db.reports = db.reports.filter(x => x !== rep); await persist("reports"); return send(res, 200, { ok: true }); }
+    if (req.method === "POST") { const { status } = await body(req); rep.status = status === "new" ? "new" : "done"; await persist("reports"); return send(res, 200, { ok: true }); }
   }
   // баны
   if (r === "ban" && req.method === "POST") {
@@ -157,16 +286,16 @@ async function adminApi(req, res, url, ip) {
     if (b.alsoIp && target && target === ip) return send(res, 400, { error: "Это ваш собственный IP: так вы заблокируете себя" });
     db.bans = db.bans.filter(x => x.uid !== uid);
     db.bans.push({ uid, ip: b.alsoIp && target ? target : undefined, scopes, reason: String(b.reason || "").trim().slice(0, 200), at: Date.now(), name: db.users[uid]?.name || "" });
-    persist("bans"); return send(res, 200, { ok: true });
+    await persist("bans"); return send(res, 200, { ok: true });
   }
   m = r.match(/^ban\/([\w-]+)$/);
-  if (m && req.method === "DELETE") { db.bans = db.bans.filter(x => x.uid !== m[1]); persist("bans"); return send(res, 200, { ok: true }); }
+  if (m && req.method === "DELETE") { db.bans = db.bans.filter(x => x.uid !== m[1]); await persist("bans"); return send(res, 200, { ok: true }); }
   // массовое удаление старых объявлений (dry = только посчитать)
   if (r === "cleanup" && req.method === "POST") {
     const { collection, days, dry } = await body(req), n = Math.floor(Number(days));
     if (!["products", "projects"].includes(collection) || !(n >= 1)) return send(res, 400, { error: "Нужны коллекция и число дней от 1" });
     const cutoff = Date.now() - n * 864e5, old = db[collection].filter(x => x.at && x.at < cutoff);
-    if (!dry && old.length) { const gone = new Set(old); db[collection] = db[collection].filter(x => !gone.has(x)); persist(collection); }
+    if (!dry && old.length) { const gone = new Set(old); db[collection] = db[collection].filter(x => !gone.has(x)); await persist(collection); }
     return send(res, 200, { count: old.length });
   }
   // отдельный товар/проект: удалить, изменить цену
@@ -174,11 +303,11 @@ async function adminApi(req, res, url, ip) {
   if (m) {
     const item = db[m[1]].find(x => x.id === m[2]);
     if (!item) return send(res, 404, { error: "Не найдено" });
-    if (req.method === "DELETE") { db[m[1]] = db[m[1]].filter(x => x !== item); persist(m[1]); return send(res, 200, { ok: true }); }
+    if (req.method === "DELETE") { db[m[1]] = db[m[1]].filter(x => x !== item); await persist(m[1]); return send(res, 200, { ok: true }); }
     if (req.method === "PUT" && m[1] === "products") {
       const b = await body(req), pr = Math.round(Number(b.pr) * 100) / 100;
       if (!(pr >= 0.5 && pr <= 10000)) return send(res, 400, { error: "Цена от $0.50 до $10000" });
-      item.pr = pr; persist("products"); return send(res, 200, { ok: true });
+      item.pr = pr; await persist("products"); return send(res, 200, { ok: true });
     }
   }
   return send(res, 404, { error: "Не найдено" });
@@ -189,18 +318,268 @@ const mainServer = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x"), p = url.pathname, ip = ipOf(req), uid = uidOf(req);
   try {
     const admin = isAdmin(req), sc = admin ? new Set() : scopesFor(uid, ip);
-    if (sc.has("site")) {
+    if (sc.has("site") && p !== "/api/webhooks/stripe") {
       const reason = banFor(uid, ip)?.reason || "";
       if (p.startsWith("/api/")) return send(res, 403, { error: "Доступ закрыт администратором" + (reason ? ": " + reason : ""), banned: true, reason });
       res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" }); return res.end(bannedPage(reason));
     }
-    if (p === "/api/health" && req.method === "GET") return send(res, 200, { status: "ok", version: APP_VERSION, uptime: Math.round(process.uptime()) });
+    if (p === "/api/events" && req.method === "GET") {
+      if (!allowRate(`events:${ip}`, 10)) return send(res, 429, { error: "RATE_LIMIT" });
+      if (catalogSubscribers.size >= 500) return send(res, 503, { error: "TOO_MANY_EVENT_CLIENTS" });
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      res.write("retry: 3000\nevent: ready\ndata: {}\n\n");
+      catalogSubscribers.add(res);
+      const heartbeat = setInterval(() => {
+        if (!res.destroyed) res.write(": heartbeat\n\n");
+      }, 25000);
+      heartbeat.unref?.();
+      res.on("close", () => {
+        clearInterval(heartbeat);
+        catalogSubscribers.delete(res);
+      });
+      return;
+    }
+    if (p === "/api/health" && req.method === "GET") {
+      return send(res, 200, {
+        status: "ok", version: APP_VERSION, uptime: Math.round(process.uptime()), database: config.databaseBackend,
+        accounts: authReady() ? "database-configured" : "blocked", stripe: stripeGateway ? "configured" : "not-configured",
+      });
+    }
+
+    if (p === "/api/webhooks/stripe" && req.method === "POST") {
+      if (!stripeGateway || !paymentStore || !config.stripeWebhookSecret) return send(res, 503, { error: "STRIPE_WEBHOOK_NOT_CONFIGURED" });
+      const signature = String(req.headers["stripe-signature"] || "");
+      if (!signature) return send(res, 400, { error: "STRIPE_SIGNATURE_REQUIRED" });
+      let event;
+      try {
+        const payload = await rawBody(req);
+        event = stripeGateway.constructWebhookEvent(payload, signature, config.stripeWebhookSecret);
+      } catch {
+        return send(res, 400, { error: "STRIPE_SIGNATURE_INVALID" });
+      }
+      try {
+        const currentEvent = event.type === "account.updated"
+          ? { ...event, data: { object: await stripeGateway.retrieveConnectedAccount(event.data.object.id) } }
+          : event;
+        const result = await paymentStore.recordStripeEvent(currentEvent, config.stripeMode);
+        if (result.mismatch) console.error("[DofETA] Stripe webhook mismatch; event:", event.id, "type:", event.type);
+        return send(res, 200, { received: true });
+      } catch (error) {
+        console.error("[DofETA] Stripe webhook persistence failed:", error.code || "database_error");
+        return send(res, 500, { error: "WEBHOOK_PROCESSING_FAILED" });
+      }
+    }
+
+    if (p === "/api/auth/me" && req.method === "GET") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      const user = await userFromSession(req);
+      return send(res, 200, { user: user ? { id: user.id, email: user.email, name: user.display_name } : null });
+    }
+    if (p === "/api/auth/register" && req.method === "POST") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      if (!allowRate(`auth-register:${ip}`, 5, 3600_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const b = await body(req), email = String(b.email || "").trim().toLowerCase(), password = b.password, name = String(b.name || "").trim().slice(0, 60);
+      if (!validAccountEmail(email) || !validPassword(password)) return send(res, 400, { error: "EMAIL_OR_PASSWORD_INVALID" });
+      const credentials = await hashPassword(password);
+      const id = crypto.randomUUID();
+      let user;
+      try {
+        user = await paymentStore.createUser({ id, email, passwordSalt: credentials.salt, passwordHash: credentials.hash, name });
+      } catch (error) {
+        if (error.code === "23505") return send(res, 409, { error: "ACCOUNT_ALREADY_EXISTS" });
+        throw error;
+      }
+      const token = createSessionToken();
+      await paymentStore.createSession({ tokenHash: hashSessionToken(token), userId: user.id, expiresAt: new Date(Date.now() + 30 * 86400_000) });
+      res.setHeader("Set-Cookie", sessionCookie(token, config.nodeEnv === "production"));
+      return send(res, 201, { user: { id: user.id, email: user.email, name: user.display_name }, emailVerified: false });
+    }
+    if (p === "/api/auth/login" && req.method === "POST") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      if (!allowRate(`auth-login:${ip}`, 10, 15 * 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const b = await body(req), email = String(b.email || "").trim().toLowerCase(), password = typeof b.password === "string" ? b.password : "";
+      if (!validAccountEmail(email) || Buffer.byteLength(password, "utf8") > 128) return send(res, 400, { error: "EMAIL_OR_PASSWORD_INVALID" });
+      const user = await paymentStore.findUserByEmail(email);
+      const verified = await verifyPassword(password, user?.password_salt, user?.password_hash);
+      if (!user || !verified) return send(res, 401, { error: "INVALID_CREDENTIALS" });
+      const token = createSessionToken();
+      await paymentStore.createSession({ tokenHash: hashSessionToken(token), userId: user.id, expiresAt: new Date(Date.now() + 30 * 86400_000) });
+      res.setHeader("Set-Cookie", sessionCookie(token, config.nodeEnv === "production"));
+      return send(res, 200, { user: { id: user.id, email: user.email, name: user.display_name }, emailVerified: false });
+    }
+    if (p === "/api/auth/logout" && req.method === "POST") {
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      const token = cookie(req, "dofeta_session");
+      if (token && paymentStore) await paymentStore.deleteSession(hashSessionToken(token));
+      res.setHeader("Set-Cookie", clearedSessionCookie(config.nodeEnv === "production"));
+      return send(res, 200, { ok: true });
+    }
+
+    if (p === "/api/connect/status" && req.method === "GET") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      const user = await userFromSession(req);
+      if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      if (new Set([...scopesFor(user.id, ip), ...await paymentStore.getBanScopes(user.id)]).has("site")) return send(res, 403, { error: "SITE_ACCESS_DISABLED" });
+      let account = await paymentStore.getConnectedAccount(user.id, config.stripeMode);
+      if (account && stripeGateway) {
+        const stripeAccount = await stripeGateway.retrieveConnectedAccount(account.stripeAccountId);
+        account = await paymentStore.saveConnectedAccount({
+          userId: user.id, stripeAccountId: stripeAccount.id, stripeMode: config.stripeMode, country: stripeAccount.country || account.country,
+          chargesEnabled: stripeAccount.charges_enabled, payoutsEnabled: stripeAccount.payouts_enabled,
+          detailsSubmitted: stripeAccount.details_submitted,
+        });
+      }
+      return send(res, 200, {
+        countries: config.stripeConnectCountries,
+        account: account ? {
+          country: account.country, chargesEnabled: account.chargesEnabled,
+          payoutsEnabled: account.payoutsEnabled, detailsSubmitted: account.detailsSubmitted,
+        } : null,
+      });
+    }
+    if (p === "/api/connect/account-link" && req.method === "POST") {
+      if (!paymentReady()) return send(res, 503, { error: "STRIPE_OR_DATABASE_NOT_CONFIGURED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      const user = await userFromSession(req);
+      if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      const userScopes = new Set([...scopesFor(user.id, ip), ...await paymentStore.getBanScopes(user.id)]);
+      if (userScopes.has("site")) return send(res, 403, { error: "SITE_ACCESS_DISABLED" });
+      if (userScopes.has("sell")) return send(res, 403, { error: "SELLING_DISABLED" });
+      if (!allowRate(`connect-link:${user.id}`, 5, 3600_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const b = await body(req);
+      const origin = baseUrl();
+      if (!origin) return send(res, 503, { error: "APP_BASE_URL_REQUIRED" });
+      let account = await paymentStore.getConnectedAccount(user.id, config.stripeMode);
+      const country = String(b.country || account?.country || config.stripePlatformCountry).toUpperCase();
+      if (!config.stripeConnectCountries.includes(country)) return send(res, 400, { error: "CONNECT_COUNTRY_NOT_ENABLED" });
+      if (account && account.country !== country) return send(res, 409, { error: "CONNECT_COUNTRY_LOCKED" });
+      if (!account) {
+        const created = await stripeGateway.createConnectedAccount({ userId: user.id, email: user.email, country });
+        account = await paymentStore.saveConnectedAccount({ userId: user.id, stripeAccountId: created.id, stripeMode: config.stripeMode, country });
+      }
+      const page = `${origin}/pages/my.html`;
+      const link = await stripeGateway.createAccountLink(account.stripeAccountId, `${page}?stripe=refresh`, `${page}?stripe=return`);
+      return send(res, 200, { url: link.url });
+    }
+
+    if (p === "/api/checkout/sessions" && req.method === "POST") {
+      if (!paymentReady() || !config.stripeWebhookSecret) return send(res, 503, { error: "STRIPE_OR_DATABASE_NOT_CONFIGURED" });
+      if (!sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+      const user = await userFromSession(req);
+      if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      const userScopes = new Set([...scopesFor(user.id, ip), ...await paymentStore.getBanScopes(user.id)]);
+      if (userScopes.has("site")) return send(res, 403, { error: "SITE_ACCESS_DISABLED" });
+      if (userScopes.has("buy")) return send(res, 403, { error: "BUYING_DISABLED" });
+      if (!allowRate(`checkout:${user.id}`, 20, 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const idempotencyKey = String(req.headers["idempotency-key"] || "");
+      if (!/^[\w.:-]{8,128}$/.test(idempotencyKey)) return send(res, 400, { error: "IDEMPOTENCY_KEY_REQUIRED" });
+      if (!baseUrl()) return send(res, 503, { error: "APP_BASE_URL_REQUIRED" });
+      const b = await body(req), productIds = [...new Set((Array.isArray(b.items) ? b.items : []).map(item => String(item?.id || "")))];
+      const products = await paymentStore.getProductsByIds(productIds);
+      if (products.some(product => hiddenOwners().has(ownerOf(product)) && ownerOf(product) !== user.id)) return send(res, 409, { error: "PRODUCT_NOT_PURCHASABLE" });
+      const sellerIds = [...new Set(products.map(product => String(product.sellerUserId || "")).filter(Boolean))];
+      const sellerBans = await Promise.all(sellerIds.map(sellerId => paymentStore.getBanScopes(sellerId)));
+      if (sellerBans.some(scopes => scopes.includes("site") || scopes.includes("sell"))) return send(res, 409, { error: "SELLER_NOT_READY" });
+      const savedAccounts = (await Promise.all(sellerIds.map(sellerId => paymentStore.getConnectedAccount(sellerId, config.stripeMode)))).filter(Boolean);
+      const accounts = [];
+      for (const savedAccount of savedAccounts) {
+        const currentAccount = await stripeGateway.retrieveConnectedAccount(savedAccount.stripeAccountId);
+        const account = await paymentStore.saveConnectedAccount({
+          userId: savedAccount.userId, stripeAccountId: currentAccount.id, stripeMode: config.stripeMode,
+          country: currentAccount.country || savedAccount.country, chargesEnabled: currentAccount.charges_enabled,
+          payoutsEnabled: currentAccount.payouts_enabled, detailsSubmitted: currentAccount.details_submitted,
+        });
+        if (config.stripeConnectCountries.includes(account.country)) accounts.push(account);
+      }
+      let groups;
+      try {
+        groups = prepareSellerOrders(b.items, products, accounts, await paymentStore.getCommissionBps());
+      } catch (error) {
+        const code = error.message;
+        const status = code === "SELLER_NOT_READY" ? 409 : 400;
+        return send(res, status, { error: code });
+      }
+      if (groups.some(group => group.sellerId === user.id)) return send(res, 400, { error: "CANNOT_BUY_OWN_PRODUCT" });
+      const sessions = [];
+      for (const group of groups) {
+        const requestHash = crypto.createHash("sha256").update(JSON.stringify({
+          sellerId: group.sellerId, account: group.stripeAccountId, currency: group.currency,
+          fee: group.applicationFeeCents, total: group.totalCents,
+          items: group.items.map(item => [item.productId, item.quantity, item.unitAmountCents, item.deliveryUrl]),
+        })).digest("hex");
+        const order = await paymentStore.createOrGetOrder({
+          id: crypto.randomUUID(), buyerId: user.id, sellerId: group.sellerId,
+          stripeMode: config.stripeMode, stripeAccountId: group.stripeAccountId, currency: group.currency,
+          totalCents: group.totalCents, applicationFeeCents: group.applicationFeeCents,
+          idempotencyKey, requestHash, items: group.items,
+        });
+        if (order.status === "paid") {
+          sessions.push({
+            orderId: order.id, status: "paid", amount: group.totalCents,
+            sellerName: group.sellerName || "Продавец",
+          });
+          continue;
+        }
+        if (order.status !== "pending") return send(res, 409, { error: "ORDER_NOT_PAYABLE" });
+        const checkout = order.checkoutSessionId
+          ? await stripeGateway.retrieveCheckoutSession(order.checkoutSessionId)
+          : await stripeGateway.createCheckoutSession({
+            order, customerEmail: user.email,
+            successUrl: `${baseUrl()}/pages/my.html?payment=return&order=${encodeURIComponent(order.id)}`,
+            cancelUrl: `${baseUrl()}/market.html#cart`,
+          });
+        if (!checkout.url) throw new Error("STRIPE_CHECKOUT_URL_MISSING");
+        await paymentStore.attachCheckoutSession(order.id, checkout.id);
+        sessions.push({
+          orderId: order.id, status: "pending", url: checkout.url, amount: group.totalCents,
+          sellerName: group.sellerName || "Продавец",
+        });
+      }
+      return send(res, 201, { sessions });
+    }
+
+    if (p === "/api/me/orders" && req.method === "GET") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      const user = await userFromSession(req);
+      if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      if (!allowRate(`orders:${user.id}`, 60, 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const rows = await paymentStore.listOrders(user.id), orders = new Map();
+      for (const row of rows) {
+        if (!orders.has(row.id)) orders.set(row.id, {
+          id: row.id, side: row.buyerId === user.id ? "buyer" : "seller",
+          amountCents: Number(row.amountTotal), currency: row.currency, status: row.status,
+          createdAt: row.createdAt, items: [],
+        });
+        orders.get(row.id).items.push({ name: row.productName, quantity: row.quantity });
+      }
+      return send(res, 200, { orders: [...orders.values()] });
+    }
+    const deliveryMatch = p.match(/^\/api\/me\/orders\/([\w-]+)\/delivery$/);
+    if (deliveryMatch && req.method === "GET") {
+      if (!authReady()) return send(res, 503, { error: "AUTH_DATABASE_REQUIRED" });
+      const user = await userFromSession(req);
+      if (!user) return send(res, 401, { error: "AUTH_REQUIRED" });
+      if (!allowRate(`delivery:${user.id}`, 10, 60_000)) return send(res, 429, { error: "RATE_LIMIT" });
+      const links = await paymentStore.getDelivery(deliveryMatch[1], user.id);
+      if (!links) return send(res, 404, { error: "PAID_ORDER_REQUIRED" });
+      return send(res, 200, { links });
+    }
 
     if (p === "/api/me/items" && req.method === "GET") {
+      const account = await userFromSession(req);
+      const productOwner = account?.id || uid;
+      if (!productOwner && !uid) return send(res, 401, { error: "AUTH_REQUIRED" });
       touch(req);
       return send(res, 200, {
         projects: db.projects.filter(x => ownerOf(x) === uid).map(x => publicItem(x, uid)),
-        products: db.products.filter(x => ownerOf(x) === uid).map(x => publicItem(x, uid))
+        products: db.products.filter(x => ownerOf(x) === productOwner).map(x => publicItem(x, productOwner))
       });
     }
     if (p === "/api/settings" && req.method === "GET") return send(res, 200, { feeBps: settings.feeBps });
@@ -218,7 +597,7 @@ const mainServer = http.createServer(async (req, res) => {
       if (hits.length >= REPORTS_PER_HOUR) return send(res, 429, { error: "Слишком много жалоб, попробуйте позже" });
       reportHits.set(uid, [...hits, Date.now()]);
       db.reports.push({ id: Date.now().toString(36) + crypto.randomBytes(3).toString("hex"), at: Date.now(), from: uid, kind, target: id, title: String(target.n || target.name || "").slice(0, 100), owner: ownerOf(target), ownerName: String(target.o || target.by || "").slice(0, 60), reason: text.slice(0, 500), status: "new" });
-      persist("reports"); touch(req); return send(res, 200, { ok: true });
+      await persist("reports"); touch(req); return send(res, 200, { ok: true });
     }
 
     const sourceMatch = p.match(/^\/api\/projects\/([\w-]+)\/source$/);
@@ -230,15 +609,17 @@ const mainServer = http.createServer(async (req, res) => {
       return send(res, 200, source);
     }
 
-    // Запуск проекта в браузере: отдаём только html/css/js и вложенные ресурсы, без владельца и ключей.
+    // Запуск проекта в браузере: отдаём исходники и ресурсы, без владельца и ключей.
     // Код выполняется на клиенте в sandbox-iframe (allow-scripts, без allow-same-origin).
     const demoMatch = p.match(/^\/api\/projects\/([\w-]+)\/demo$/);
     if (demoMatch && req.method === "GET") {
       if (!allowRate(`demo:${ip}`, 60)) return send(res, 429, { error: "RATE_LIMIT" });
       const project = db.projects.find(x => x.id === demoMatch[1]);
       if (!project || (hiddenOwners().has(ownerOf(project)) && ownerOf(project) !== uid)) return send(res, 404, { error: "PROJECT_NOT_FOUND" });
-      const files = (project.files || []).map(f => ({ name: String(f.name), url: String(f.url) }));
-      return send(res, 200, { mode: "browser-demo", project: { id: project.id, name: project.name, html: String(project.html || ""), css: String(project.css || ""), js: String(project.js || ""), files } });
+      const files = (project.files || []).map(f => f.path
+        ? { path: String(f.path), type: f.type === "text" || typeof f.content === "string" ? "text" : "binary", ...(f.type === "text" || typeof f.content === "string" ? { content: String(f.content || "") } : { url: String(f.url || "") }), size: Number(f.size) || 0 }
+        : { name: String(f.name), url: String(f.url) });
+      return send(res, 200, { mode: "browser-demo", project: { id: project.id, name: project.name, entry: project.entry, html: String(project.html || ""), css: String(project.css || ""), js: String(project.js || ""), files } });
     }
 
     const m = p.match(/^\/api\/(projects|products)(?:\/([\w-]+))?$/);
@@ -274,49 +655,80 @@ const mainServer = http.createServer(async (req, res) => {
         });
       }
       if (req.method === "POST" && id) {
-        if (!uid) return send(res, 400, { error: "Включите localStorage в браузере" });
-        if (sc.has("sell")) return send(res, 403, { error: "Вам запрещено публиковать и продавать на этом сайте" });
-        const b = await body(req), old = db[col].find(x => x.id === id);
-        if (old && ownerOf(old) !== uid) return send(res, 403, { error: "Это чужое объявление" });
+        const account = col === "products" ? await userFromSession(req) : null;
+        const ownerId = col === "products" ? (account?.id || uid) : uid;
+        if (account && !sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+        if (!ownerId) return send(res, account ? 401 : 400, { error: account ? "AUTH_REQUIRED" : "Включите localStorage в браузере" });
+        if (sc.has("sell") || scopesFor(ownerId, ip).has("sell")) return send(res, 403, { error: "Вам запрещено публиковать и продавать на этом сайте" });
+        const b = await body(req, col === "projects" ? config.maxProjectBodyBytes : config.maxBodyBytes), old = db[col].find(x => x.id === id);
+        if (old && ownerOf(old) !== ownerId) return send(res, 403, { error: "Это чужое объявление" });
+        if (old?.sellerUserId && (!account || old.sellerUserId !== account.id)) return send(res, 403, { error: "AUTH_REQUIRED" });
         if (col === "projects") {
           if (old && !validProjectKey(old, b.editKey)) return send(res, 403, { error: "PROJECT_EDIT_KEY_REQUIRED" });
           if (!old && !/^[A-Za-z0-9_-]{32,128}$/.test(String(b.editKey || ""))) return send(res, 400, { error: "PROJECT_EDIT_KEY_REQUIRED" });
         }
-        if (!old && db[col].filter(x => ownerOf(x) === uid).length >= MAX_LISTINGS_PER_USER) return send(res, 400, { error: `Достигнут лимит: ${MAX_LISTINGS_PER_USER} объявлений. Удалите старые.` });
+        if (!old && db[col].filter(x => ownerOf(x) === ownerId).length >= MAX_LISTINGS_PER_USER) return send(res, 400, { error: `Достигнут лимит: ${MAX_LISTINGS_PER_USER} объявлений. Удалите старые.` });
         let item;
         if (col === "products") {
           const pr = Math.round(Number(b.pr) * 100) / 100, n = String(b.n || "").trim().slice(0, 100), o = String(b.o || "").trim().slice(0, 60), demo = String(b.demo || "");
+          const deliveryUrl = String(b.deliveryUrl || "").trim();
           if (!n || !o) return send(res, 400, { error: "Нужны название и имя" });
           if (!(pr >= 0.5 && pr <= 10000)) return send(res, 400, { error: "Цена от $0.50 до $10000" });
           if (demo && !/^https:\/\/\S+$/.test(demo)) return send(res, 400, { error: "Ссылка должна начинаться с https://" });
+          if (account && !validDeliveryUrl(deliveryUrl)) return send(res, 400, { error: "DELIVERY_URL_REQUIRED" });
+          if (deliveryUrl && !account) return send(res, 401, { error: "AUTH_REQUIRED_FOR_DELIVERY" });
           const max = Math.min(10, Math.max(1, Math.floor(Number(b.max)) || 1));
-          item = { id, n, d: String(b.d || "").slice(0, 1000), pr, l: String(b.l || "").slice(0, 40), multi: max > 1, max, v: String(b.v || "").slice(0, 20), demo, o, ownerId: uid, at: Date.now() };
+          item = {
+            id, n, d: String(b.d || "").slice(0, 1000), pr, l: String(b.l || "").slice(0, 40),
+            multi: max > 1, max, v: String(b.v || "").slice(0, 20), demo, o, ownerId,
+            ...(account ? { sellerUserId: account.id, deliveryUrl } : {}),
+            at: Date.now(),
+          };
         } else {
           if (!String(b.name || "").trim()) return send(res, 400, { error: "Нужны название и владелец" });
-          const validation = validateProjectPayload(b);
+          const projectPayload = b.entry && Array.isArray(b.files) ? {
+            ...b,
+            entry: String(b.entry).replaceAll("\\", "/"),
+            files: b.files.map(file => file?.path ? { ...file, path: String(file.path).replaceAll("\\", "/") } : file)
+          } : b;
+          const validation = validateProjectPayload(projectPayload);
           if (!validation.valid) return send(res, 400, { error: "PROJECT_VALIDATION_FAILED", details: validation.errors });
-          item = { ...b, id, name: String(b.name).trim().slice(0, 100), by: String(b.by || "аноним").slice(0, 60), owner: uid, at: Date.now() };
+          item = { ...projectPayload, id, name: String(b.name).trim().slice(0, 100), by: String(b.by || "аноним").slice(0, 60), owner: uid, at: Date.now() };
           item.editKeyHash = old?.editKeyHash || projectKeyHash(b.editKey);
           delete item.editKey; delete item.ownerId; delete item.mine;
         }
-        db[col] = db[col].filter(x => x.id !== id); db[col].push(item); persist(col);
+        db[col] = db[col].filter(x => x.id !== id); db[col].push(item); await persist(col);
         touch(req, item.o || item.by);
         return send(res, 200, { ok: true });
       }
       if (req.method === "DELETE" && id) {
         const old = db[col].find(x => x.id === id);
         if (!old) return send(res, 404, { error: "Не найдено" });
-        if (!uid || ownerOf(old) !== uid) return send(res, 403, { error: "Это чужое объявление" });
+        const account = col === "products" ? await userFromSession(req) : null;
+        if (account && !sameOriginRequest(req)) return send(res, 403, { error: "ORIGIN_INVALID" });
+        const requestOwner = col === "products" ? (account?.id || uid) : uid;
+        if (!requestOwner || ownerOf(old) !== requestOwner) return send(res, 403, { error: "Это чужое объявление" });
+        if (old.sellerUserId && (!account || old.sellerUserId !== account.id)) return send(res, 403, { error: "AUTH_REQUIRED" });
         if (col === "projects") {
           const b = await body(req);
           if (!validProjectKey(old, b.editKey)) return send(res, 403, { error: "PROJECT_EDIT_KEY_REQUIRED" });
         }
-        db[col] = db[col].filter(x => x !== old); persist(col); return send(res, 200, { ok: true });
+        db[col] = db[col].filter(x => x !== old); await persist(col); return send(res, 200, { ok: true });
       }
       return send(res, 405, { error: "Метод не поддерживается" });
     }
     serveStatic(pub, p, res, "editor.html");
-  } catch (e) { send(res, 400, { error: e.message }); }
+  } catch (e) {
+    if (e.message === "IDEMPOTENCY_CONFLICT") return send(res, 409, { error: e.message });
+    const financialRoute = p.startsWith("/api/auth/") || p.startsWith("/api/connect/")
+      || p.startsWith("/api/checkout/") || p.startsWith("/api/me/orders");
+    if (financialRoute) {
+      if (e.message === "Слишком большой запрос" || e.message === "Неверный JSON") return send(res, 400, { error: e.message });
+      console.error("[DofETA] Finance API failed:", e.code || e.name || "unknown_error");
+      return send(res, 503, { error: paymentErrorCode(e) });
+    }
+    send(res, 400, { error: e.message });
+  }
 });
 
 
@@ -331,6 +743,14 @@ const adminServer = http.createServer(async (req, res) => {
   } catch (e) { send(res, 400, { error: e.message }); }
 });
 
+try {
+  await initializeStorage();
+  await migrateDefaultFee();
+} catch (error) {
+  try { await postgresStore?.close(); }
+  catch (closeError) { console.error("[DofETA] Не удалось закрыть соединение с базой:", closeError); }
+  throw error;
+}
 listenFree(mainServer, PORT, null, p => {
   mainPort = p;
   console.log(`Магазин:  http://localhost:${p}/`);

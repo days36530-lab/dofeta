@@ -150,7 +150,8 @@ body.ed .btn,body.ed input,body.ed textarea,body.ed .card,body.ed iframe{border-
 body.ed .card:hover{transform:none}body.ed nav .btn{border-radius:6px;font-family:inherit}body.ed nav .btn.on{background:#2ee6c51a;box-shadow:inset 0 -2px 0 var(--a)}
 body.ed textarea{background:#05070a;color:#bff7ea;caret-color:var(--a);font:13.5px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;height:340px;border-color:var(--b);resize:vertical;tab-size:2}
 body.ed main{max-width:1240px}body.ed h2{font:700 13px ui-monospace,Menlo,monospace;letter-spacing:.14em;text-transform:uppercase;color:var(--a)}body.ed h2:before{content:"// "}
-@media(max-width:760px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters #q,.filters button{grid-column:1/-1}.two{grid-template-columns:1fr}header{align-items:flex-start}nav{margin-left:0}}
+.vfs-layout{display:grid;grid-template-columns:minmax(230px, .75fr) minmax(0,1.5fr);gap:12px;align-items:start}.vfs-files,.vfs-editor{min-width:0;margin:0}.vfs-tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}.vfs-tools .btn{font-size:12px;padding:6px 9px}.vfs-tree-item{display:block;width:100%;overflow:hidden;text-align:left;text-overflow:ellipsis;white-space:nowrap;border:0;border-radius:5px;background:transparent;color:var(--t);padding:4px 7px;font:12px ui-monospace,Menlo,monospace;cursor:pointer}.vfs-tree-item:hover,.vfs-tree-item.selected{background:#2ee6c51a;color:var(--a)}.vfs-children{padding-left:12px;border-left:1px solid var(--b);margin-left:8px}.vfs-editor textarea{height:420px;white-space:pre;overflow:auto}.vfs-image{display:block;max-width:min(100%,360px);max-height:300px;object-fit:contain;margin:12px auto;border:1px solid var(--b);border-radius:6px}.vfs-files{max-height:580px;overflow:auto}
+@media(max-width:760px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters #q,.filters button{grid-column:1/-1}.two,.vfs-layout{grid-template-columns:1fr}header{align-items:flex-start}nav{margin-left:0}.vfs-files{max-height:300px}.vfs-editor textarea{height:320px}}
 @media(prefers-reduced-motion:reduce){*,:before,:after{animation:none!important;transition:none!important}}
 
 /* страницы: настройки, кабинет, справка */
@@ -177,11 +178,82 @@ const api=async(u,o={})=>{const h={...(o.headers||{}),'X-User-Id':uid()};if(o.bo
 const ls={get(k,d){try{const v=localStorage.getItem(k);return v===null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}},del(k){try{localStorage.removeItem(k)}catch(e){}},json(k){try{return JSON.parse(localStorage.getItem(k)||'[]')}catch(e){return[]}}};
 const theme={get:()=>ls.get('theme','auto'),set(v){v==='auto'?ls.del('theme'):ls.set('theme',v);v==='auto'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',v)}};
 window.DofUI={esc,api,ls,theme,money:n=>'$'+Number(n||0).toFixed(2)}})();
+</script><script>(() => {
+  const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+  const messages = {
+    AUTH_DATABASE_REQUIRED: 'Аккаунты пока недоступны: серверу нужна настроенная база данных.',
+    ACCOUNT_ALREADY_EXISTS: 'Аккаунт с таким email уже существует.',
+    EMAIL_OR_PASSWORD_INVALID: 'Проверьте email и пароль (не менее 12 символов).',
+    INVALID_CREDENTIALS: 'Неверный email или пароль.',
+    RATE_LIMIT: 'Слишком много попыток. Попробуйте позже.',
+    ORIGIN_INVALID: 'Запрос отклонён проверкой безопасности.',
+  };
+  const request = async (method, url, data) => {
+    const response = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: data ? { 'Content-Type': 'application/json' } : {},
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(messages[payload.error] || payload.error || `HTTP ${response.status}`);
+    return payload;
+  };
+
+  async function mount(container, onChange = () => {}) {
+    if (typeof container === 'string') container = document.querySelector(container);
+    if (!container) return null;
+    let mode = 'login';
+    let user = null;
+    const render = () => {
+      if (user) {
+        container.innerHTML = `<div class="card"><div class="row"><span><b>Аккаунт</b> · ${escape(user.email)}</span><button class="btn" data-auth-logout>Выйти</button></div><p class="m">Email не подтверждён: подтвердите его после настройки почтового сервиса.</p></div>`;
+        container.querySelector('[data-auth-logout]').onclick = async () => {
+          try { await request('POST', '/api/auth/logout', {}); user = null; render(); onChange(user); }
+          catch (error) { showError(error); }
+        };
+        return;
+      }
+      container.innerHTML = `<div class="card"><h3>Аккаунт продавца</h3><div class="row"><button class="btn ${mode === 'login' ? 'p' : ''}" data-auth-mode="login">Войти</button><button class="btn ${mode === 'register' ? 'p' : ''}" data-auth-mode="register">Создать аккаунт</button></div><form data-auth-form><p><label>Email <input name="email" type="email" autocomplete="email" required maxlength="254"></label></p>${mode === 'register' ? '<p><label>Имя <input name="name" autocomplete="name" maxlength="60"></label></p>' : ''}<p><label>Пароль <input name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" minlength="${mode === 'register' ? '12' : '1'}" maxlength="128" required></label></p><button class="btn p" type="submit">${mode === 'register' ? 'Создать аккаунт' : 'Войти'}</button> <span data-auth-error class="m" role="status"></span></form><p class="m">Пароль хранится только в виде scrypt-хеша. Подтверждение email и восстановление пароля пока требуют настройки почтового сервиса.</p></div>`;
+      container.querySelectorAll('[data-auth-mode]').forEach(button => button.onclick = () => { mode = button.dataset.authMode; render(); });
+      container.querySelector('[data-auth-form]').onsubmit = async event => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const errorNode = container.querySelector('[data-auth-error]');
+        errorNode.textContent = 'Загрузка…';
+        try {
+          const result = await request('POST', `/api/auth/${mode}`, {
+            email: form.get('email'), password: form.get('password'), name: form.get('name') || '',
+          });
+          user = result.user;
+          render();
+          onChange(user);
+        } catch (error) { errorNode.textContent = error.message; }
+      };
+    };
+    const showError = error => {
+      container.innerHTML = `<div class="note">${escape(error.message)}</div>`;
+    };
+    try {
+      const result = await request('GET', '/api/auth/me');
+      user = result.user;
+      render();
+      return user;
+    } catch (error) {
+      showError(error);
+      return null;
+    }
+  }
+
+  window.DofetaAuth = { mount, request };
+})();
 </script></head><body><noscript><div class="noscript-box"><b>JavaScript отключён.</b> Редактор, магазин и кабинет работают только с JavaScript. В Tor Browser нажмите на щит в панели инструментов → «Standard» (или «Safer», если разрешены скрипты для .onion) и обновите страницу.</div></noscript>
 <header><b class="logo"><i></i>多夫ETA</b><nav><a class="btn" href="#home">Каталог</a><a class="btn" href="#seller">Продавцу</a><a class="btn" href="#cart">Корзина <span id="cc">0</span></a><a class="btn" href="editor.html">Редактор</a><a class="btn" href="pages/my.html">Мои проекты</a><a class="btn" href="pages/settings.html">Настройки</a><a class="btn" href="pages/help.html">Помощь</a></nav></header>
 <main id="app"></main>
 <script>
-let FEE=0.05;const pc=()=>Math.round(FEE*10000)/100;
+let FEE=0.10;const pc=()=>Math.round(FEE*10000)/100;
 const $=s=>document.querySelector(s),usd=n=>"$"+(Number(n)||0).toFixed(2);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let CAN={buy:true,sell:true},P=[],db=null,live=false,loaded=false,me={id:"local",name:""},cart=[];
@@ -194,7 +266,7 @@ function add(id){if(CAN.buy===false){alert("Администратор запр�
 function qty(id,d){const p=prod(id),c=cart.find(x=>x.id==id);if(!p||!c)return;c.q=Math.max(0,Math.min(p.multi?p.max:1,c.q+d));if(!c.q)cart=cart.filter(x=>x.id!=id);save();view()}
 const card=p=>`<div class="card"><div class="cover" style="--h:${[...String(p.id)].reduce((a,c)=>a+c.charCodeAt(0),0)%360}"><span>${esc(String(p.n||"?").trim().slice(0,1).toUpperCase())}</span></div><div class="row"><a href="#p${encodeURIComponent(p.id)}"><b>${esc(p.n)}</b></a><span class="pr">${usd(p.pr)}</span></div><div class="m">${esc(p.o||"аноним")}</div><div>${esc(p.d)}</div><div class="row m" style="margin-top:6px"><span>${p.l?`<span class="tag">${esc(p.l)}</span> `:""}<span class="tag">${p.multi?"несколько лицензий":"1 лицензия"}</span></span><span><button class="btn fav" aria-label="${FAV.has(p.id)?"Убрать из избранного":"Добавить в избранное"}" aria-pressed="${FAV.has(p.id)}" onclick="favorite('${esc(p.id)}')">${FAV.has(p.id)?"♥":"♡"}</button> <button class="btn p" onclick="add('${esc(p.id)}')">В корзину</button></span></div></div>`;
 function home(){
- $("#app").innerHTML=`<section class="hero"><span class="eyebrow">Marketplace для разработчиков</span><h1>Код, который <em>можно купить</em></h1><p>Проекты, шаблоны и инструменты от разработчиков. Комиссия платформы — фиксированные ${pc()}%, удерживается из дохода продавца, покупатель не доплачивает.</p><div class="stats"><div><b>${META.total||0}</b><span>проектов в каталоге</span></div><div><b>${pc()}%</b><span>комиссия платформы</span></div><div><b>$0</b><span>доплат покупателю</span></div></div></section><div class="filters"><input id="q" aria-label="Поиск" placeholder="Поиск по названию, описанию, автору…" value="${esc(CAT.q)}" oninput="setCatalog('q',this.value)"><select id="category" aria-label="Категория" onchange="setCatalog('category',this.value)"><option value="">Все категории и типы</option>${(CAT.categories||[]).map(c=>`<option value="${esc(c)}" ${CAT.category===c?"selected":""}>${esc(c)}</option>`).join("")}</select><input id="minPrice" type="number" min="0" step="0.01" aria-label="Минимальная цена" placeholder="От $" value="${esc(CAT.minPrice)}" oninput="setCatalog('minPrice',this.value)"><input id="maxPrice" type="number" min="0" step="0.01" aria-label="Максимальная цена" placeholder="До $" value="${esc(CAT.maxPrice)}" oninput="setCatalog('maxPrice',this.value)"><select id="sort" aria-label="Сортировка" onchange="setCatalog('sort',this.value)"><option value="newest" ${CAT.sort==="newest"?"selected":""}>Сначала новые</option><option value="price-asc" ${CAT.sort==="price-asc"?"selected":""}>Сначала дешевле</option><option value="price-desc" ${CAT.sort==="price-desc"?"selected":""}>Сначала дороже</option><option value="name-asc" ${CAT.sort==="name-asc"?"selected":""}>По названию</option></select><button class="btn ${CAT.favoritesOnly?"p":""}" onclick="toggleFavorites()">♥ Избранное (${FAV.size})</button></div><div class="warn">Оплата пока не подключена: товары можно добавить в корзину, но заплатить нельзя.</div><div class="row m" id="catalog-meta"></div><div id="catalog-error" class="m" role="status"></div><div id="catalog-results" aria-live="polite"></div><div class="pagebar" id="catalog-pages"></div>`;
+ $("#app").innerHTML=`<section class="hero"><span class="eyebrow">Marketplace для разработчиков</span><h1>Код, который <em>можно купить</em></h1><p>Проекты, шаблоны и инструменты от разработчиков. Комиссия платформы — ${pc()}%, удерживается из дохода продавца.</p><div class="stats"><div><b>${META.total||0}</b><span>проектов в каталоге</span></div><div><b>${pc()}%</b><span>комиссия платформы</span></div><div><b>USD</b><span>валюта оплаты</span></div></div></section><div class="filters"><input id="q" aria-label="Поиск" placeholder="Поиск по названию, описанию, автору…" value="${esc(CAT.q)}" oninput="setCatalog('q',this.value)"><select id="category" aria-label="Категория" onchange="setCatalog('category',this.value)"><option value="">Все категории и типы</option>${(CAT.categories||[]).map(c=>`<option value="${esc(c)}" ${CAT.category===c?"selected":""}>${esc(c)}</option>`).join("")}</select><input id="minPrice" type="number" min="0" step="0.01" aria-label="Минимальная цена" placeholder="От $" value="${esc(CAT.minPrice)}" oninput="setCatalog('minPrice',this.value)"><input id="maxPrice" type="number" min="0" step="0.01" aria-label="Максимальная цена" placeholder="До $" value="${esc(CAT.maxPrice)}" oninput="setCatalog('maxPrice',this.value)"><select id="sort" aria-label="Сортировка" onchange="setCatalog('sort',this.value)"><option value="newest" ${CAT.sort==="newest"?"selected":""}>Сначала новые</option><option value="price-asc" ${CAT.sort==="price-asc"?"selected":""}>Сначала дешевле</option><option value="price-desc" ${CAT.sort==="price-desc"?"selected":""}>Сначала дороже</option><option value="name-asc" ${CAT.sort==="name-asc"?"selected":""}>По названию</option></select><button class="btn ${CAT.favoritesOnly?"p":""}" onclick="toggleFavorites()">♥ Избранное (${FAV.size})</button></div><div class="warn">Оплата открывается через Stripe Checkout только для товаров с подключённым продавцом и ссылкой выдачи. Доступность стран и способов оплаты зависит от Stripe и настроек платформы.</div><div class="row m" id="catalog-meta"></div><div id="catalog-error" class="m" role="status"></div><div id="catalog-results" aria-live="polite"></div><div class="pagebar" id="catalog-pages"></div>`;
  drawCatalog();
 }
 function drawCatalog(){
@@ -211,30 +283,32 @@ function toggleFavorites(){CAT.favoritesOnly=!CAT.favoritesOnly;CAT.page=1;load(
 function favorite(id){if(FAV.has(id))FAV.delete(id);else if(FAV.size<100)FAV.add(id);try{localStorage.setItem("favorites",JSON.stringify([...FAV]))}catch(e){}if(CAT.favoritesOnly)load().catch(()=>{});else if((location.hash.slice(1)||"").startsWith("p"))view();else drawCatalog()}
 function page(id){let p=prod(id);if(!p&&live){api("GET","/api/products/"+encodeURIComponent(id)).then(item=>{P=[...P,item];view()}).catch(()=>{})}if(!p){$("#app").innerHTML='<a href="#home">← Каталог</a><p class="m">Загрузка товара…</p>';return}
  $("#app").innerHTML=`<a href="#home">← Каталог</a><div class="row"><h2>${esc(p.n)}</h2><span class="pr">${usd(p.pr)}</span></div><div class="m">${esc(p.o||"аноним")} · ${p.l?esc(p.l)+" · ":""}${p.multi?"до "+p.max+" лицензий за покупку":"1 лицензия"}${p.v?" · v"+esc(p.v):""}</div><p style="white-space:pre-wrap">${esc(p.d)}</p>${p.demo?`<p>Демо или репозиторий: ${link(p.demo)}</p>`:""}<p><button class="btn p" onclick="add('${esc(p.id)}')">В корзину · ${usd(p.pr)}</button> <button class="btn fav" aria-pressed="${FAV.has(p.id)}" onclick="favorite('${esc(p.id)}')">${FAV.has(p.id)?"♥ В избранном":"♡ В избранное"}</button> ${p.mine?"":`<button class="btn" onclick="askReport('products','${esc(p.id)}')">Пожаловаться</button>`}</p>`}
+async function checkout(){const button=$("#start-checkout"),status=$("#checkout-result");if(!button||!status)return;button.disabled=true;status.textContent="Создаём отдельную сессию для каждого продавца…";try{const key=uuid();const result=await api("POST","/api/checkout/sessions",{items:cart.map(item=>({id:item.id,quantity:item.q}))},{"Idempotency-Key":key});status.innerHTML=(result.sessions||[]).map(session=>{if(session.status==="paid")return `<p>Заказ ${esc(session.orderId)} уже оплачен. Обновите <a href="pages/my.html">личный кабинет</a> для статуса.</p>`;const checkoutUrl=new URL(session.url);if(checkoutUrl.protocol!=="https:"||checkoutUrl.hostname!=="checkout.stripe.com")throw new Error("Неожиданный адрес Checkout");return `<div class="row"><span>${esc(session.sellerName)} · ${usd(session.amount/100)}</span><a class="btn p" href="${esc(checkoutUrl.href)}" target="_blank" rel="noopener noreferrer">Оплатить этого продавца</a></div>`}).join("")||"Нет заказов для оплаты.";status.insertAdjacentHTML("beforeend",'<p class="m">Каждая ссылка оплачивается отдельно. Возврат на сайт не подтверждает оплату: заказ появится после проверенного webhook.</p>')}catch(error){status.textContent=({AUTH_REQUIRED:"Войдите или создайте аккаунт в разделе «Мои проекты», чтобы оформить заказ.",SELLER_NOT_READY:"Один из продавцов ещё не завершил подключение Stripe.",PRODUCT_NOT_PURCHASABLE:"Один из товаров пока нельзя купить: у него нет настроенной выдачи или аккаунта продавца.",STRIPE_OR_DATABASE_NOT_CONFIGURED:"Оплата ещё не настроена владельцем сайта."})[error.message]||"Не удалось создать Checkout: "+error.message}finally{button.disabled=false}}
 async function cartV(){if(live&&cart.length){try{const ids=cart.map(c=>c.id).slice(0,100).join(","),r=await api("GET","/api/products?ids="+encodeURIComponent(ids)+"&limit=50");CART_P=new Map(r.projects.map(p=>[String(p.id),p]));cart=cart.filter(c=>CART_P.has(String(c.id)));save()}catch(e){}}
  if(!cart.length){$("#app").innerHTML=`<h2>Корзина</h2><p class="m">Пока пусто. <a href="#home">Перейти в каталог</a></p>`;return}
  let sub=0;const rows=cart.map(c=>{const p=prod(c.id)||{n:"Товар временно недоступен",pr:0,multi:false},t=p.pr*c.q;sub+=t;return `<div class="card row"><div><b>${esc(p.n)}</b><div class="m">${esc(p.o||"")}</div></div><div>${p.multi?`<button class="btn" onclick="qty('${esc(c.id)}',-1)">−</button> ${c.q} <button class="btn" onclick="qty('${esc(c.id)}',1)">+</button>`:`1 лицензия`} <b>${usd(t)}</b> <button class="btn" onclick="qty('${esc(c.id)}',-99)">✕</button></div></div>`}).join("");
  const fee=Math.round(sub*FEE*100)/100;
- $("#app").innerHTML=`<h2>Корзина</h2>${rows}<div class="card"><table><tr><td>Сумма</td><td>${usd(sub)}</td></tr><tr><td class="m">Из неё комиссия платформы ${pc()}% (из дохода продавцов)</td><td class="m">${usd(fee)}</td></tr><tr><td class="m">Продавцы получат</td><td class="m">${usd(sub-fee)}</td></tr><tr><td><b>К оплате покупателем</b></td><td><b>${usd(sub)}</b></td></tr></table><p class="m">Налоги и сбор провайдера, если применимы, будут показаны в платёжной форме до оплаты.</p><button class="btn p" style="width:100%" disabled>Pay Now</button><div class="warn">Платёжный провайдер не подключён, поэтому оплата недоступна. В реальной системе итог пересчитывается на сервере, а успех заказа фиксируется только подтверждением провайдера.</div></div>`}
+ $("#app").innerHTML=`<h2>Корзина</h2>${rows}<div class="card"><table><tr><td>Сумма</td><td>${usd(sub)}</td></tr><tr><td class="m">Комиссия платформы ${pc()}% (из дохода продавцов)</td><td class="m">${usd(fee)}</td></tr><tr><td class="m">Продавцы получат до комиссии Stripe</td><td class="m">${usd(sub-fee)}</td></tr><tr><td><b>К оплате покупателем</b></td><td><b>${usd(sub)}</b></td></tr></table><p class="m">Цены отображаются в USD. Автоматический расчёт налогов пока не настроен.</p><button id="start-checkout" class="btn p" style="width:100%" onclick="checkout()">Создать сессии Stripe Checkout</button><div id="checkout-result" class="warn" role="status">Каждый продавец получит отдельную платёжную сессию.</div></div>`}
 async function seller(){let mine=P.filter(p=>p.mine);if(live){try{const own=await api("GET","/api/me/items");mine=Array.isArray(own.products)?own.products:[]}catch(e){}}
  $("#app").innerHTML=`<h2>Кабинет продавца</h2><div class="grid"><div><span class="m">Продажи</span><b>$0.00</b></div><div><span class="m">Заказы</span><b>0</b></div><div><span class="m">Комиссия ${pc()}%</span><b>$0.00</b></div><div><span class="m">Чистый доход</span><b>$0.00</b></div></div><p class="m">Реальные цифры появятся после подключения оплаты и первых подтверждённых платежей. Баланс не имитируется.</p>
  <div class="card"><b>Калькулятор дохода</b><p><input id="pp" type="number" min="0" step="0.01" value="100" oninput="calc()"></p><div id="co"></div></div>
  <h3>Мои товары</h3>${mine.map(p=>`<div class="card row"><span><b>${esc(p.n)}</b> · ${usd(p.pr)}</span><button class="btn" data-rm="${p.id}">Удалить</button></div>`).join("")||'<p class="m">Пока нет. Добавьте первый ниже.</p>'}
- <h3>Новый товар</h3><div class="card"><input id="fn" placeholder="Название"><p><input id="fd" placeholder="Описание"></p><p><input id="fp" type="number" min="0.5" step="0.01" placeholder="Цена, $ (от 0.50)"></p><p><input id="fl" placeholder="Язык или тип (например: Python, Unity, шаблон)"></p><p><select id="fm" style="width:100%;padding:8px;border:1px solid var(--b);border-radius:6px;background:var(--bg);color:var(--t)"><option value="1">Одна лицензия</option><option value="10">Несколько лицензий (до 10 за покупку)</option></select></p><p><input id="fv" placeholder="Версия, например 1.0.0"></p><p><input id="fu" placeholder="https:// ссылка на демо или репозиторий (необязательно)"></p><p><input id="fo" placeholder="Ваше имя или студия" value="${esc(me.name)}"></p><button class="btn p" id="fs">Опубликовать</button> <span id="fe" class="m"></span><p class="m">Ссылку и описание видят все посетители каталога, поэтому закрытые файлы сюда не вставляйте.</p></div>`;
+ <div id="auth-panel"></div><h3>Новый товар</h3><div class="card"><input id="fn" placeholder="Название"><p><input id="fd" placeholder="Описание"></p><p><input id="fp" type="number" min="0.5" step="0.01" placeholder="Цена, $ (от 0.50)"></p><p><input id="fl" placeholder="Язык или тип (например: Python, Unity, шаблон)"></p><p><select id="fm" style="width:100%;padding:8px;border:1px solid var(--b);border-radius:6px;background:var(--bg);color:var(--t)"><option value="1">Одна лицензия</option><option value="10">Несколько лицензий (до 10 за покупку)</option></select></p><p><input id="fv" placeholder="Версия, например 1.0.0"></p><p><input id="fu" placeholder="https:// ссылка на демо или репозиторий (необязательно)"></p><p><input id="fdelivery" type="url" placeholder="https:// ссылка выдачи товара после оплаты" required></p><p><input id="fo" placeholder="Ваше имя или студия" value="${esc(me.name)}"></p><button class="btn p" id="fs">Опубликовать</button> <span id="fe" class="m"></span><p class="m">Ссылка выдачи скрыта от каталога, сохраняется в заказе и показывается только покупателю после подтверждённого webhook. Получатель сможет переслать внешний URL. Не используйте публичную ссылку, если товар должен оставаться закрытым.</p></div>`;
+ DofetaAuth.mount($("#auth-panel"),()=>seller());
  calc();
- $("#fs").onclick=async()=>{const n=$("#fn").value.trim(),pr=Math.round((+$("#fp").value||0)*100)/100,o=$("#fo").value.trim(),u=$("#fu").value.trim();
+ $("#fs").onclick=async()=>{const n=$("#fn").value.trim(),pr=Math.round((+$("#fp").value||0)*100)/100,o=$("#fo").value.trim(),u=$("#fu").value.trim(),deliveryUrl=$("#fdelivery").value.trim();
   if(!n||!o){$("#fe").textContent="Нужны название и имя";return}
   if(!(pr>=0.5&&pr<=10000)){$("#fe").textContent="Цена от $0.50 до $10000";return}
   if(u&&!/^https:\/\/\S+$/.test(u)){$("#fe").textContent="Ссылка должна начинаться с https://";return}
   me.name=o;try{localStorage.setItem("nm",o)}catch(e){}
   const mx=+$("#fm").value,id=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
-  const p={n:n.slice(0,100),d:$("#fd").value.trim().slice(0,1000),pr,l:$("#fl").value.trim().slice(0,40),multi:mx>1,max:mx,v:$("#fv").value.trim().slice(0,20),demo:u,o:o.slice(0,60),ownerId:me.id,at:Date.now()};
+  const p={n:n.slice(0,100),d:$("#fd").value.trim().slice(0,1000),pr,l:$("#fl").value.trim().slice(0,40),multi:mx>1,max:mx,v:$("#fv").value.trim().slice(0,20),demo:u,deliveryUrl,o:o.slice(0,60),ownerId:me.id,at:Date.now()};
   try{if(live){await api("POST","/api/products/"+id,p);await load()}else{P.unshift({id,...p});lset()}view()}catch(e){$("#fe").textContent="Не удалось сохранить: "+(e.message||e.code||"ошибка")}};
  document.querySelectorAll("[data-rm]").forEach(b=>b.onclick=async()=>{if(!confirm("Удалить товар?"))return;try{if(live){await api("DELETE","/api/products/"+b.dataset.rm,{owner:me.id});await load()}else{P=P.filter(p=>p.id!=b.dataset.rm);lset();view()}}catch(e){alert(e.message||"Ошибка")}})}
 function calc(){const v=Math.max(0,+$("#pp").value||0),f=Math.round(v*FEE*100)/100;$("#co").innerHTML=`Цена ${usd(v)} → комиссия ${usd(f)} → вы получите <b class="pr">${usd(v-f)}</b>`}
 const lset=()=>{try{localStorage.setItem("pm",JSON.stringify(P))}catch(e){}};
 function view(){const h=location.hash.slice(1)||"home";if(h[0]=="p")page(h.slice(1));else if(h=="cart")cartV();else if(h=="seller")seller();else home();scrollTo(0,0)}
-const api=async(m,u,b)=>{const r=await fetch(u,{method:m,headers:{"Content-Type":"application/json"},body:b&&JSON.stringify(b)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j};
+const api=async(m,u,b,headers={})=>{const r=await fetch(u,{method:m,headers:{"Content-Type":"application/json",...headers},body:b&&JSON.stringify(b)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j};
 async function load(){
  const requestId=++catalogRequest;
  let data;
@@ -268,6 +342,15 @@ async function init(){
  try{FEE=(await api("GET","/api/settings")).feeBps/10000}catch(e){}
  try{CAN=(await api("GET","/api/me")).can}catch(e){}
  try{live=true;await load()}catch(e){live=false;try{P=JSON.parse(localStorage.getItem("pm")||"[]")}catch(_){}loaded=true;META={total:P.length,page:1,limit:24,pages:Math.ceil(P.length/24)};CAT.categories=[...new Set(P.filter(p=>p.sourceType!=="project").map(p=>String(p.l||"").trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"ru"))}
- save();view()}
+ save();view();
+ if(live&&"EventSource" in window){
+  const events=new EventSource("/api/events");
+  const refreshCatalog=async()=>{
+   try{await load();FEE=(await api("GET","/api/settings")).feeBps/10000;view()}
+   catch(error){const status=$("#catalog-error");if(status)status.textContent="Не удалось обновить каталог: "+error.message;else console.error("Не удалось обновить каталог:",error)}
+  };
+  events.addEventListener("ready",refreshCatalog);
+  events.addEventListener("catalog-updated",refreshCatalog);
+ }}
 addEventListener("hashchange",view);init();
 </script></body></html>

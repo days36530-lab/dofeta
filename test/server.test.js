@@ -16,7 +16,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function startServer(extraEnv = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dofeta-srv-'));
   const port = await freePort(), adminPort = await freePort();
-  const env = { ...process.env, DATA_DIR: dataDir, PORT: String(port), ADMIN_PORT: String(adminPort), ADMIN_HOST: '127.0.0.1', NODE_ENV: 'test', ADMIN_PASSWORD: '', ADMIN_PASSWORD_HASH: '', TRUST_PROXY: '0', SECURITY_ENROLLMENT_SECRET: '', ...extraEnv };
+  const env = { ...process.env, DATA_DIR: dataDir, PORT: String(port), ADMIN_PORT: String(adminPort), ADMIN_HOST: '127.0.0.1', NODE_ENV: 'test', DATA_BACKEND: 'json', ADMIN_PASSWORD: '', ADMIN_PASSWORD_HASH: '', TRUST_PROXY: '0', SECURITY_ENROLLMENT_SECRET: '', ...extraEnv };
   const child = spawn(process.execPath, ['server.js'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', c => { stderr += c; });
@@ -42,11 +42,62 @@ after(async () => { await srv?.stop(); });
 test('health reports the package version and responses carry security headers', async () => {
   const health = await (await fetch(srv.base + '/api/health')).json();
   assert.equal(health.version, pkg.version);
+  assert.equal(health.database, 'json');
   for (const url of [srv.base + '/', srv.base + '/api/health', srv.adminBase + '/']) {
     const res = await fetch(url);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff', url);
     assert.equal(res.headers.get('x-frame-options'), 'DENY', url);
     assert.equal(res.headers.get('referrer-policy'), 'no-referrer', url);
+  }
+});
+
+test('payment APIs fail closed without Supabase and Stripe configuration', async () => {
+  const account = await fetch(srv.base + '/api/auth/me');
+  assert.equal(account.status, 503);
+  assert.equal((await account.json()).error, 'AUTH_DATABASE_REQUIRED');
+  const checkout = await fetch(srv.base + '/api/checkout/sessions', {
+    method: 'POST', headers: { Origin: srv.base, 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [] }),
+  });
+  assert.equal(checkout.status, 503);
+  assert.equal((await checkout.json()).error, 'STRIPE_OR_DATABASE_NOT_CONFIGURED');
+  const webhook = await fetch(srv.base + '/api/webhooks/stripe', { method: 'POST', body: '{}' });
+  assert.equal(webhook.status, 503);
+});
+
+test('legacy guest listings cannot attach a paid delivery URL', async () => {
+  const response = await api(srv, A, 'POST', '/api/products/private-link', {
+    n: 'Private item', o: 'Seller', pr: 5, deliveryUrl: 'https://files.example/private',
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await (await api(srv, A, 'GET', '/api/products/private-link')).json()).error, 'Не найдено');
+});
+
+test('catalog clients receive an SSE invalidation after a listing is published', async () => {
+  const response = await fetch(srv.base + '/api/events');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /text\/event-stream/);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const eventPromise = (async () => {
+    let text = '';
+    while (!text.includes('event: catalog-updated')) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error('SSE stream closed before catalog notification');
+      text += decoder.decode(value);
+    }
+    return text;
+  })();
+  try {
+    const published = await api(srv, A, 'POST', '/api/products/sse-notification', { n: 'Updated listing', o: 'Seller', pr: 1 });
+    assert.equal(published.status, 200);
+    const event = await Promise.race([
+      eventPromise,
+      sleep(2000).then(() => { throw new Error('Catalog update notification timed out'); }),
+    ]);
+    assert.match(event, /event: catalog-updated\ndata: \{\}/);
+    assert.equal(event.includes('Updated listing'), false);
+  } finally {
+    await reader.cancel();
   }
 });
 
@@ -91,6 +142,45 @@ test('browser demo: returns only html/css/js and assets, hides owner and keys, 4
   assert.equal((await api(srv, B, 'GET', '/api/projects/no-such-project/demo')).status, 404);
 });
 
+test('projects: publishes and serves nested VFS files and entry page', async () => {
+  const site = {
+    ...project, name: 'Nested site', entry: 'site/index.html',
+    files: [
+      { path: 'site/index.html', type: 'text', content: '<link rel="stylesheet" href="css/style.css"><a href="pages/about.html">About</a><script type="module" src="js/app.js"></script>' },
+      { path: 'site/pages/about.html', type: 'text', content: '<a href="../index.html">Home</a>' },
+      { path: 'site/css/style.css', type: 'text', content: 'body{background:url("../img/bg.png")}' },
+      { path: 'site/js/app.js', type: 'text', content: 'import value from "./lib/value.js"; console.log(value)' },
+      { path: 'site/js/lib/value.js', type: 'text', content: 'export default 1' },
+      { path: 'site/img/bg.png', type: 'binary', url: 'data:image/png;base64,aA==', size: 1 }
+    ]
+  };
+  assert.equal((await api(srv, A, 'POST', '/api/projects/nested-vfs', site)).status, 200);
+  const source = await api(srv, A, 'GET', '/api/projects/nested-vfs/source', undefined, { 'X-Project-Key': site.editKey });
+  assert.equal(source.status, 200);
+  const original = await source.json();
+  assert.equal(original.entry, 'site/index.html');
+  assert.ok(original.files.some(file => file.path === 'site/js/lib/value.js'));
+  const list = await (await api(srv, B, 'GET', '/api/projects')).json();
+  assert.equal(list.projects.find(item => item.id === 'nested-vfs').filesCount, 6);
+  const demo = await api(srv, B, 'GET', '/api/projects/nested-vfs/demo');
+  const preview = await demo.json();
+  assert.equal(preview.project.entry, 'site/index.html');
+  assert.ok(preview.project.files.some(file => file.path === 'site/css/style.css'));
+  assert.equal('owner' in preview.project, false);
+});
+
+test('project publish body limit permits JSON payloads larger than the general API limit', async () => {
+  const large = {
+    ...project, name: 'Large nested project', entry: 'index.html',
+    files: [
+      { path: 'index.html', type: 'text', content: '<h1>Large</h1>' },
+      { path: 'notes.txt', type: 'text', content: 'x'.repeat(1_200_000) }
+    ]
+  };
+  const response = await api(srv, A, 'POST', '/api/projects/large-vfs', large);
+  assert.equal(response.status, 200, await response.text());
+});
+
 test('browser demo: projects of owners banned from selling are hidden from others but not from the owner', async () => {
   const C = 'user-cccccccc-3';
   assert.equal((await api(srv, C, 'POST', '/api/projects/p-banned', { ...project, name: 'Banned' })).status, 200);
@@ -128,7 +218,10 @@ test('marketplace catalog supports server-side search, filters, sorting, paginat
 
   const detail = await fetch(srv.base + '/api/products/catalog-a');
   assert.equal(detail.status, 200);
-  assert.equal((await detail.json()).n, 'Design Starter');
+  const publicProduct = await detail.json();
+  assert.equal(publicProduct.n, 'Design Starter');
+  assert.equal('deliveryUrl' in publicProduct, false);
+  assert.equal('sellerUserId' in publicProduct, false);
 });
 
 test('production start without ADMIN_PASSWORD is refused', async () => {

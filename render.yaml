@@ -12,3 +12,17 @@ services:
         sync: false
       - key: TRUST_PROXY
         value: "1"
+      - key: SUPABASE_DB_URL
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_LIVE_PAYMENTS_ENABLED
+        value: "false"
+      - key: STRIPE_CONNECT_COUNTRIES
+        value: US
+      - key: STRIPE_PLATFORM_COUNTRY
+        value: US
+      - key: APP_BASE_URL
+        sync: false

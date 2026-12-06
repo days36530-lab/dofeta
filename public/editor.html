@@ -9,28 +9,37 @@
 <main id="app"></main>
 <div id="run"><div class="row"><b id="rt"></b><button class="btn" id="rc">Закрыть</button></div><iframe id="rf" sandbox="allow-scripts"></iframe></div>
 <script src="assets/js/dofeta-run.js"></script>
+<script src="assets/js/project-vfs.js"></script>
+<script src="assets/js/project-zip.js"></script>
+<script src="assets/js/project-runner.js"></script>
+<script src="assets/js/starter-template.js"></script>
 <script>
 if(/embed/.test(location.search))document.documentElement.classList.add("emb");
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const START={html:'<h1>Привет, мир!</h1>\n<button id="b">Нажми</button>\n<p id="o"></p>',css:'body{font-family:sans-serif;text-align:center;padding:2rem}\nbutton{padding:.6rem 1.2rem}',js:'let n=0;\nb.onclick=()=>o.textContent="Кликов: "+(++n);'};
-let items=[],db=null,me={id:"local",name:""},ed={id:null,name:"",desc:"",price:0,files:[],...START},tab="html",mode="n1",live=false;
-const inl=(s,fs)=>(fs||[]).reduce((t,f)=>t.split("./"+f.name).join(f.url).split(f.name).join(f.url),s||"");
-const SC="scr"+"ipt";
-const doc=p=>"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>"+inl(p.css,p.files)+"</style></"+"head><"+"body>"+inl(p.html,p.files)+"<"+SC+">try{"+inl(p.js,p.files)+"\n}catch(e){document.body.append(\"Ошибка: \"+e.message)}</"+SC+"></"+"body></"+"html>";
+let items=[],db=null,me={id:"local",name:""},ed=null,mode="n1",live=false,stopPreview=null,activePath="index.html";
 async function runP(p){
  try {
   // Свои локальные проекты запускаем из браузерной копии, остальные берём с сервера.
-  const result = p.html !== undefined ? { project: p } : await window.DofetaRun.runDemo(p.id);
+  const result = p.entry || p.html !== undefined ? { project: p } : await window.DofetaRun.runDemo(p.id);
   $("#rt").textContent=p.name||result.project.name||"Проект";
-  $("#rf").srcdoc=doc(result.project);
+  stopPreview?.();
+  stopPreview=window.DofetaRunner.launch(result.project,$("#rf"),error=>alert("Ошибка запуска: "+(error.message||error)));
   $("#run").style.display="flex";
  } catch (error) {
   alert("Не удалось запустить проект: " + (error.message || "ошибка"));
  }
 }
-const dl=p=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([doc(p)],{type:"text/html"}));a.download=((p.name||"project").replace(/[^\wа-яё.-]+/gi,"_")||"project")+".html";document.body.append(a);a.click();a.remove()};
-$("#rc").onclick=()=>{$("#run").style.display="none";$("#rf").srcdoc=""};
+const saveDownload=(blob,name)=>{const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)};
+const cleanName=name=>((name||"project").replace(/[^\wа-яё.-]+/gi,"_")||"project");
+const dl=async p=>{const project=window.DofetaVfs.migrate(p),files=project.files.filter(f=>!f.path.endsWith("/.dofeta-folder"));
+ const htmlPages=files.filter(f=>f.type==="text"&&/\.html?$/i.test(f.path));
+ const extra=files.filter(f=>f.path!==project.entry&&!/^(?:style\.css|script\.js)$/i.test(f.path));
+ const entryFile=files.find(f=>f.path===project.entry),hasModules=entryFile?.type==="text"&&(/<script[^>]+type=["']module/i.test(entryFile.content)||/\b(?:import|export)\s+(?:[^'"]*?\s+from\s*)?["']\.{1,2}\//.test(entryFile.content));
+ const multi=htmlPages.length>1||extra.length>0||files.some(f=>f.path.includes("/"))||hasModules;
+ if(multi){saveDownload(await window.DofetaZip.create(files),cleanName(project.name)+".zip");return}
+ saveDownload(new Blob([await window.DofetaRunner.singlePage(project)],{type:"text/html;charset=utf-8"}),cleanName(project.name)+".html")};
+$("#rc").onclick=()=>{$("#run").style.display="none";stopPreview?.();stopPreview=null};
 const lget=()=>{try{return JSON.parse(localStorage.getItem("lab")||"[]")}catch(e){return[]}};
 const lset=a=>{try{localStorage.setItem("lab",JSON.stringify(a))}catch(e){}};
 const projectKey=id=>{const k="dofeta:project-key:"+id;let v=localStorage.getItem(k);if(!v){const bytes=new Uint8Array(32);crypto.getRandomValues(bytes);v=Array.from(bytes,x=>x.toString(16).padStart(2,"0")).join("");localStorage.setItem(k,v)}return v};
@@ -42,7 +51,13 @@ async function init(){
  try{await load();live=true}catch(e){items=lget()}
  view();setInterval(()=>{if(live&&mode=="n1")load().catch(()=>{})},5000)}
 function nav(m){mode=m;$("#n1").classList.toggle("on",m=="n1");$("#n2").classList.toggle("on",m=="n2");view()}
-$("#n1").onclick=()=>nav("n1");$("#n2").onclick=()=>nav("n2");
+async function createNewProject(confirmReset=true){
+ if(confirmReset&&ed&&!confirm("Создать новый проект? Текущие несохранённые изменения будут потеряны. Сохранённые проекты не изменятся."))return;
+ try{const starter=await window.DofetaStarter.create();ed={id:null,name:"Лунная студия",desc:"Пример многофайлового сайта для редактора",price:0,...starter};activePath=ed.entry;nav("n2")}
+ catch(error){alert("Не удалось загрузить стартовый проект: "+(error.message||error))}
+}
+function openEditor(){if(ed)nav("n2");else createNewProject(false)}
+$("#n1").onclick=()=>nav("n1");$("#n2").onclick=()=>openEditor();
 function view(){mode=="n1"?explore():editor()}
 function explore(){
  $("#app").innerHTML=`<h2>Проекты разработчиков</h2><div class="note">${live?"Каталог общий: проекты видят все, кто открыл этот сервер.":"Сервер недоступен: проекты хранятся только в вашем браузере. Запустите npm start."} Код запускается в изолированной песочнице. Оплата не подключена: платные проекты можно только запускать для пробы.</div><div id="ls"></div>`;
@@ -51,34 +66,48 @@ function explore(){
   d.innerHTML=`<div class="row"><b>${esc(p.name)}</b><span class="pr">${p.price>0?"$"+Number(p.price).toFixed(2):"Бесплатно"}</span></div><div>${esc(p.desc)}</div><div class="row" style="margin-top:8px"><span class="m">${esc(p.by||"аноним")}${mine?" · ваш":""}${p.filesCount?" · 📎 "+p.filesCount:""}</span><span><button class="btn p" data-a="run">▶ Запустить</button>${mine?' <button class="btn" data-a="open">Править</button> <button class="btn" data-a="dl">⬇ Скачать</button> <button class="btn" data-a="del">Удалить</button>':' <button class="btn" data-a="rep">Пожаловаться</button>'}</span></div>`;
   d.querySelector('[data-a=run]').onclick=()=>runP(p);
   const downloadButton=d.querySelector('[data-a=dl]');if(downloadButton)downloadButton.onclick=async()=>{try{const source=live?await api("GET",`/api/projects/${p.id}/source`,null,{"X-Project-Key":projectKey(p.id)}):p;dl(source)}catch(e){alert(e.message)}};
-  const openButton=d.querySelector('[data-a=open]');if(openButton)openButton.onclick=async()=>{try{const source=live?await api("GET",`/api/projects/${p.id}/source`,null,{"X-Project-Key":projectKey(p.id)}):p;ed={...START,...source,id:p.id};nav("n2")}catch(e){alert(e.message)}};
+  const openButton=d.querySelector('[data-a=open]');if(openButton)openButton.onclick=async()=>{try{const source=live?await api("GET",`/api/projects/${p.id}/source`,null,{"X-Project-Key":projectKey(p.id)}):p;ed={id:p.id,name:"",desc:"",price:0,files:[],...source,id:p.id};nav("n2")}catch(e){alert(e.message)}};
   const rp=d.querySelector('[data-a=rep]');if(rp)rp.onclick=()=>askReport("projects",p.id);
   const x=d.querySelector('[data-a=del]');if(x)x.onclick=async()=>{if(!confirm("Удалить проект?"))return;if(live){await api("DELETE","/api/projects/"+p.id,{editKey:projectKey(p.id)}).catch(e=>alert(e.message));await load()}else{items=items.filter(i=>i.id!=p.id);lset(items);explore()}};
   ls.append(d)})}
 function editor(){
- $("#app").innerHTML=`<h2>Редактор</h2><div class="two"><div><input id="en" placeholder="Название проекта" value="${esc(ed.name)}"><p><input id="ed" placeholder="Короткое описание" value="${esc(ed.desc)}"></p><div class="row"><input id="ep" type="number" min="0" step="0.01" style="width:120px" value="${+ed.price||0}"><span class="m">Цена, $ (0 = бесплатно)</span></div><p><input id="eb" placeholder="Ваше имя" value="${esc(me.name)}"></p></div><div><div class="m">Покупатель заплатит ровно эту цену. Комиссия платформы 5% удерживается из вашего дохода: <b id="ec"></b></div></div></div><p>${["html","css","js"].map(t=>`<button class="btn ${t==tab?"on":""}" data-t="${t}">${t.toUpperCase()}</button>`).join(" ")}</p><textarea id="ta" spellcheck="false"></textarea><div class="card" id="fl"></div><p><button class="btn" id="go">▶ Запустить</button> <button class="btn" id="dl">⬇ Скачать</button> <button class="btn p" id="pub">Опубликовать</button> <span id="st" class="m"></span></p><iframe id="pv" sandbox="allow-scripts"></iframe>`;
- const ta=$("#ta");ta.value=ed[tab];ta.oninput=()=>{ed[tab]=ta.value};
- ta.onkeydown=e=>{if(e.key=="Tab"){e.preventDefault();document.execCommand("insertText",false,"  ")}};
- document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{tab=b.dataset.t;editor()});
+ ed=window.DofetaVfs.migrate(ed);
+ const files=()=>ed.files||[],selected=()=>files().find(f=>f.path===activePath);
+ if(!selected())activePath=ed.entry||"index.html";
+ $("#app").innerHTML=`<h2>Редактор проекта</h2><div class="two"><div><input id="en" placeholder="Название проекта" value="${esc(ed.name)}"><p><input id="ed" placeholder="Короткое описание" value="${esc(ed.desc)}"></p><div class="row"><input id="ep" type="number" min="0" step="0.01" style="width:120px" value="${+ed.price||0}"><span class="m">Цена, $ (0 = бесплатно)</span></div><p><input id="eb" placeholder="Ваше имя" value="${esc(me.name)}"></p></div><div><div class="m">Покупатель заплатит ровно эту цену. Комиссия платформы 5% удерживается из вашего дохода: <b id="ec"></b></div></div></div><div class="vfs-layout"><section class="card vfs-files"><div class="vfs-tools"><button class="btn" id="new-project">＋ Новый проект</button><button class="btn" id="new-file">＋ Новый файл</button><button class="btn" id="new-folder">＋ Новая папка</button><button class="btn" id="rename-file">Переименовать</button><button class="btn" id="delete-file">Удалить</button><button class="btn" id="set-entry">Сделать главной</button><label class="btn" style="cursor:pointer">＋ Добавить файлы<input id="fi" type="file" multiple hidden></label><label class="btn" style="cursor:pointer">＋ Добавить папку<input id="folder-input" type="file" multiple webkitdirectory directory hidden></label></div><div id="tree" role="tree"></div><div class="m" id="file-summary"></div></section><section class="card vfs-editor"><div class="row"><b id="file-title"></b><span id="file-size" class="m"></span></div><textarea id="ta" spellcheck="false"></textarea><div id="binary-preview"></div></section></div><p class="m">Перетащите папку проекта сюда. Поддерживаются относительные ссылки и вложенные страницы. Ограничения: до 500 файлов, 2 МБ на файл, 20 МБ суммарно. Папки .git и node_modules, а также системный мусор пропускаются.</p><p><button class="btn" id="go">▶ Запустить</button> <button class="btn" id="dl">⬇ Скачать</button> <button class="btn p" id="pub">Опубликовать</button> <span id="st" class="m"></span></p><iframe id="pv" sandbox="allow-scripts"></iframe>`;
+ const ta=$("#ta");
+ $("#new-project").onclick=()=>createNewProject();
+ const bytesUsed=()=>files().reduce((sum,f)=>sum+(Number(f.size)||0),0);
+ const nodeTree=()=>{const root={folders:new Map(),files:[]};for(const file of files()){if(file.path.endsWith("/.dofeta-folder"))continue;const parts=file.path.split("/");let node=root;for(const part of parts.slice(0,-1)){if(!node.folders.has(part))node.folders.set(part,{folders:new Map(),files:[]});node=node.folders.get(part)}node.files.push(file)}return root};
+ const folded=new Set();
+ const drawTree=()=>{const root=nodeTree();const render=(node,prefix="")=>[...Array.from(node.folders,([name,child])=>{const path=prefix?prefix+"/"+name:name,open=!folded.has(path);return `<div class="vfs-node folder"><button class="vfs-tree-item" data-fold="${esc(path)}">${open?"▾":"▸"} 📁 ${esc(name)}</button>${open?`<div class="vfs-children">${render(child,path)}</div>`:""}</div>`}),...node.files.sort((a,b)=>a.path.localeCompare(b.path)).map(file=>`<div class="vfs-node"><button class="vfs-tree-item ${file.path===activePath?"selected":""}" data-select="${esc(file.path)}">${file.type==="text"?"📄":"📎"} ${esc(file.path.split("/").pop())}${file.path===ed.entry?" <b>(главная)</b>":""}</button></div>`)].join("");$("#tree").innerHTML=render(root);$("#tree").querySelectorAll("[data-fold]").forEach(b=>b.onclick=()=>{folded.has(b.dataset.fold)?folded.delete(b.dataset.fold):folded.add(b.dataset.fold);drawTree()});$("#tree").querySelectorAll("[data-select]").forEach(b=>b.onclick=()=>{activePath=b.dataset.select;drawTree();showFile()});$("#file-summary").textContent=`${files().length} файлов · ${(bytesUsed()/1024/1024).toFixed(2)} / 20 МБ`};
+ const showFile=()=>{const file=selected();$("#file-title").textContent=file?.path||"Нет файлов";$("#file-size").textContent=file?`${(file.size||0).toLocaleString("ru-RU")} байт${file.path===ed.entry?" · главная страница":""}`:"";ta.hidden=!file||file.type!=="text";$("#binary-preview").innerHTML="";if(!file)return;if(file.type==="text"){ta.value=file.content||"";return}const image=/^image\//.test(window.DofetaVfs.mime(file.path));$("#binary-preview").innerHTML=`<div class="m">📎 ${esc(file.path)} · ${(file.size/1024).toFixed(1)} КБ</div>${image?`<img class="vfs-image" alt="${esc(file.path)}" src="${esc(file.url)}">`:""}`};
+ const updateFile=()=>{const file=selected();if(file&&file.type==="text"){file.content=ta.value;file.size=new Blob([ta.value]).size;drawTree();$("#file-size").textContent=`${file.size.toLocaleString("ru-RU")} байт${file.path===ed.entry?" · главная страница":""}`}};
+ ta.oninput=updateFile;
+ ta.onkeydown=e=>{if(e.key==="Tab"){e.preventDefault();const start=ta.selectionStart;ta.setRangeText("  ",start,ta.selectionEnd,"end");updateFile()}};
  const fee=()=>{const v=+$("#ep").value||0;$("#ec").textContent=`вы получите $${(v-Math.round(v*5)/100).toFixed(2)} из $${v.toFixed(2)}`};
  $("#ep").oninput=fee;fee();
- const go=()=>{$("#pv").srcdoc=doc(ed)};$("#go").onclick=go;go();$("#dl").onclick=()=>dl({...ed,name:$("#en").value.trim()||"project"});
- const fl=$("#fl"),CAP=100*1024,used=()=>(ed.files||[]).reduce((a,f)=>a+f.size,0);
- const drawF=()=>{fl.innerHTML=`<div class="row"><b>Файлы проекта</b><label class="btn" style="cursor:pointer">＋ Добавить файлы<input id="fi" type="file" multiple hidden></label></div><div class="m">Файлы .html, .css и .js попадают во вкладки HTML, CSS и JS. Остальные (картинки, шрифты, json и т.д.) прикрепляются к проекту и подставляются по имени, например src="logo.png". Лимит ${Math.round(CAP/1024)} КБ на проект, занято ${(used()/1024).toFixed(1)} КБ.</div>`+(ed.files||[]).map((f,i)=>`<div class="row"><span>📎 ${esc(f.name)} <span class="m">${(f.size/1024).toFixed(1)} КБ</span></span><button class="btn" data-rf="${i}">✕</button></div>`).join("");
-  fl.querySelectorAll("[data-rf]").forEach(b=>b.onclick=()=>{ed.files.splice(+b.dataset.rf,1);drawF();go()});
-  $("#fi").onchange=async e=>{const err=[];ed.name=$("#en").value;ed.desc=$("#ed").value;ed.price=$("#ep").value;me.name=$("#eb").value;ed.files=ed.files||[];
-   for(const f of e.target.files){const ext=(f.name.split(".").pop()||"").toLowerCase();
-    if(["html","css","js"].includes(ext)){ed[ext]=await f.text();tab=ext;continue}
-    if(used()-(ed.files.find(z=>z.name==f.name)?.size||0)+f.size>CAP){err.push(f.name+": превышен лимит");continue}
-    const url=await new Promise(r=>{const x=new FileReader();x.onload=()=>r(x.result);x.readAsDataURL(f)});
-    ed.files=ed.files.filter(z=>z.name!=f.name);ed.files.push({name:f.name,url,size:f.size})}
-   if(err.length)alert(err.join("\n"));editor()}};
- drawF();
+ const saveFields=()=>{ed.name=$("#en").value;ed.desc=$("#ed").value;ed.price=$("#ep").value;me.name=$("#eb").value};
+ const setFiles=async list=>{saveFields();const skipped=[],errors=[],importedHtml=[];let ignoredCount=0,added=0;for(const file of list){let path=file._dofetaPath||file.webkitRelativePath||file.name;if(window.DofetaVfs.ignored(path)){ignoredCount++;continue}path=path.replaceAll("\\","/");if(!window.DofetaVfs.safePath(path)){errors.push(`${path}: недопустимый путь`);continue}if(file.size>window.DofetaVfs.MAX_FILE_BYTES){errors.push(`${path}: больше 2 МБ`);continue}const old=files().find(f=>f.path.toLowerCase()===path.toLowerCase());if(old&&!confirm(`Файл ${path} уже существует. Заменить его? Нажмите «Отмена», чтобы пропустить.`)){skipped.push(path);continue}if(!old&&files().length>=window.DofetaVfs.MAX_FILES){errors.push(`${path}: превышен лимит 500 файлов`);continue}if(bytesUsed()-(old?.size||0)+file.size>window.DofetaVfs.MAX_TOTAL_BYTES){errors.push(`${path}: превышен общий лимит 20 МБ`);continue}const text=window.DofetaVfs.TEXT_EXT.test(path)||file.type.startsWith("text/")||file.type==="application/json";if(text){files().splice(old?files().indexOf(old):files().length,old?1:0,{path,type:"text",content:await file.text(),size:file.size});if(/\.html?$/i.test(path))importedHtml.push(path)}else{const buffer=new Uint8Array(await file.arrayBuffer());let binary="";for(let i=0;i<buffer.length;i+=0x8000)binary+=String.fromCharCode(...buffer.subarray(i,i+0x8000));const url=`data:${file.type||window.DofetaVfs.mime(path)};base64,${btoa(binary)}`;files().splice(old?files().indexOf(old):files().length,old?1:0,{path,type:"binary",url,size:file.size})}added++}
+ if(importedHtml.length)ed.entry=importedHtml.find(path=>/(?:^|\/)index\.html$/i.test(path))||importedHtml[0];else if(!files().some(file=>file.path===ed.entry)){const html=files().filter(file=>file.type==="text"&&/\.html?$/i.test(file.path));ed.entry=html.find(file=>/(?:^|\/)index\.html$/i.test(file.path))?.path||html[0]?.path||"index.html"}if(ignoredCount||skipped.length||errors.length)alert(`Импорт: добавлено ${added}, пропущено системных файлов ${ignoredCount}${skipped.length?`, конфликтов ${skipped.length}`:""}${errors.length?`\n\nОшибки:\n${errors.join("\n")}`:""}`);drawTree();showFile()};
+ $("#fi").onchange=async e=>{await setFiles([...e.target.files]);e.target.value=""};
+ $("#folder-input").onchange=async e=>{await setFiles([...e.target.files]);e.target.value=""};
+ const makeFile=path=>{if(!window.DofetaVfs.safePath(path)||files().some(f=>f.path.toLowerCase()===path.toLowerCase())){alert("Недопустимый или уже существующий путь");return}files().push(window.DofetaVfs.textFile(path));activePath=path;drawTree();showFile()};
+ $("#new-file").onclick=()=>{const path=prompt("Путь к файлу, например pages/about.html");if(path)makeFile(path)};
+ $("#new-folder").onclick=()=>{const path=prompt("Путь к новой папке");if(path)makeFile(path.replace(/\/+$/,"")+"/.dofeta-folder")};
+ $("#rename-file").onclick=()=>{const file=selected();if(!file)return;const path=prompt("Новый путь к файлу",file.path);if(!path||path===file.path)return;if(!window.DofetaVfs.safePath(path)||files().some(f=>f!==file&&f.path.toLowerCase()===path.toLowerCase())){alert("Недопустимый или уже существующий путь");return}file.path=path;if(ed.entry===activePath)ed.entry=path;activePath=path;drawTree();showFile()};
+ $("#delete-file").onclick=()=>{const file=selected();if(!file)return;const path=file.path;if(!confirm(`Удалить ${path}?`))return;const folder=path.replace(/\/\.dofeta-folder$/,"");ed.files=files().filter(f=>f!==file&&!(path.endsWith("/.dofeta-folder")&&f.path.startsWith(folder+"/")));if(ed.entry===path)ed.entry="index.html";activePath=files()[0]?.path||"";drawTree();showFile()};
+ $("#set-entry").onclick=()=>{const file=selected();if(!file||!(/\.html?$/i.test(file.path))){alert("Выберите HTML-файл");return}ed.entry=file.path;drawTree();showFile()};
+ const go=()=>{stopPreview?.();stopPreview=window.DofetaRunner.launch(ed,$("#pv"),error=>{$("#st").textContent="Ошибка предпросмотра: "+error.message})};$("#go").onclick=go;go();$("#dl").onclick=()=>{saveFields();dl({...ed,name:$("#en").value.trim()||"project"})};
+ const drop=async event=>{event.preventDefault();const list=[];const walk=async entry=>{if(entry.isFile){const file=await new Promise((ok,no)=>entry.file(ok,no));Object.defineProperty(file,"_dofetaPath",{value:entry.fullPath.replace(/^\/+/,"")});list.push(file);return}if(entry.isDirectory){const reader=entry.createReader();while(true){const batch=await new Promise((ok,no)=>reader.readEntries(ok,no));if(!batch.length)break;for(const child of batch)await walk(child)}}};for(const item of event.dataTransfer.items||[]){const entry=item.webkitGetAsEntry?.()||item.getAsEntry?.();if(entry)await walk(entry)}if(!list.length)list.push(...event.dataTransfer.files);await setFiles(list)};
+ $("#app").addEventListener("dragover",event=>event.preventDefault());$("#app").addEventListener("drop",drop);
+ drawTree();showFile();
  $("#pub").onclick=async()=>{
+  saveFields();
   const name=$("#en").value.trim();if(!name){$("#st").textContent="Введите название";return}
   me.name=$("#eb").value.trim();try{localStorage.setItem("nm",me.name)}catch(e){}
   const price=Math.max(0,+$("#ep").value||0),id=ed.id||Date.now().toString(36)+Math.random().toString(36).slice(2,6);
-  const editKey=projectKey(id);const p={name,desc:$("#ed").value.trim(),price,html:ed.html,css:ed.css,js:ed.js,files:ed.files||[],owner:me.id,by:me.name||"аноним",at:Date.now(),editKey};
+  const editKey=projectKey(id);const p={name,desc:$("#ed").value.trim(),price,entry:ed.entry,files:files(),owner:me.id,by:me.name||"аноним",at:Date.now(),editKey};
   try{if(live){await api("POST","/api/projects/"+id,p);await load()}else{items=items.filter(i=>i.id!=id);items.unshift({id,...p});lset(items)}
    ed.id=id;$("#st").textContent="Опубликовано ✓"}catch(e){$("#st").textContent="Не удалось сохранить: "+(e.message||e.code||"ошибка")}}}
 init();
@@ -88,7 +117,8 @@ window.addEventListener("dofeta:launch-project", async event => {
  try {
   const result = await window.DofetaRun.runDemo(id);
   $("#rt").textContent = result.project.name || "Проект";
-  $("#rf").srcdoc = doc(result.project);
+  stopPreview?.();
+  stopPreview = window.DofetaRunner.launch(result.project, $("#rf"), error => alert("Ошибка запуска: " + (error.message || error)));
   $("#run").style.display = "flex";
  } catch (error) { alert("Не удалось открыть проект: " + (error.message || "ошибка")); }
 });

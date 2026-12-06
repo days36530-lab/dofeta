@@ -47,7 +47,8 @@ body.ed .btn,body.ed input,body.ed textarea,body.ed .card,body.ed iframe{border-
 body.ed .card:hover{transform:none}body.ed nav .btn{border-radius:6px;font-family:inherit}body.ed nav .btn.on{background:#2ee6c51a;box-shadow:inset 0 -2px 0 var(--a)}
 body.ed textarea{background:#05070a;color:#bff7ea;caret-color:var(--a);font:13.5px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;height:340px;border-color:var(--b);resize:vertical;tab-size:2}
 body.ed main{max-width:1240px}body.ed h2{font:700 13px ui-monospace,Menlo,monospace;letter-spacing:.14em;text-transform:uppercase;color:var(--a)}body.ed h2:before{content:"// "}
-@media(max-width:760px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters #q,.filters button{grid-column:1/-1}.two{grid-template-columns:1fr}header{align-items:flex-start}nav{margin-left:0}}
+.vfs-layout{display:grid;grid-template-columns:minmax(230px, .75fr) minmax(0,1.5fr);gap:12px;align-items:start}.vfs-files,.vfs-editor{min-width:0;margin:0}.vfs-tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}.vfs-tools .btn{font-size:12px;padding:6px 9px}.vfs-tree-item{display:block;width:100%;overflow:hidden;text-align:left;text-overflow:ellipsis;white-space:nowrap;border:0;border-radius:5px;background:transparent;color:var(--t);padding:4px 7px;font:12px ui-monospace,Menlo,monospace;cursor:pointer}.vfs-tree-item:hover,.vfs-tree-item.selected{background:#2ee6c51a;color:var(--a)}.vfs-children{padding-left:12px;border-left:1px solid var(--b);margin-left:8px}.vfs-editor textarea{height:420px;white-space:pre;overflow:auto}.vfs-image{display:block;max-width:min(100%,360px);max-height:300px;object-fit:contain;margin:12px auto;border:1px solid var(--b);border-radius:6px}.vfs-files{max-height:580px;overflow:auto}
+@media(max-width:760px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters #q,.filters button{grid-column:1/-1}.two,.vfs-layout{grid-template-columns:1fr}header{align-items:flex-start}nav{margin-left:0}.vfs-files{max-height:300px}.vfs-editor textarea{height:320px}}
 @media(prefers-reduced-motion:reduce){*,:before,:after{animation:none!important;transition:none!important}}
 
 /* страницы: настройки, кабинет, справка */
@@ -143,11 +144,460 @@ const api=async(u,o={})=>{const h={...(o.headers||{}),'X-User-Id':uid()};if(o.bo
 const ls={get(k,d){try{const v=localStorage.getItem(k);return v===null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}},del(k){try{localStorage.removeItem(k)}catch(e){}},json(k){try{return JSON.parse(localStorage.getItem(k)||'[]')}catch(e){return[]}}};
 const theme={get:()=>ls.get('theme','auto'),set(v){v==='auto'?ls.del('theme'):ls.set('theme',v);v==='auto'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',v)}};
 window.DofUI={esc,api,ls,theme,money:n=>'$'+Number(n||0).toFixed(2)}})();
-</script></head><body><noscript><div class="noscript-box"><b>JavaScript отключён.</b> Редактор, магазин и кабинет работают только с JavaScript. В Tor Browser нажмите на щит в панели инструментов → «Standard» (или «Safer», если разрешены скрипты для .onion) и обновите страницу.</div></noscript><header><a class="logo" href="../market.html"><i></i>多夫ETA</a><nav><a class="btn" href="../market.html">Магазин</a><a class="btn" href="../editor.html">Редактор</a><a class="btn on" href="my.html">Мои проекты</a><a class="btn" href="settings.html">Настройки</a><a class="btn" href="help.html">Помощь</a></nav></header><main><section class="hero slim"><span class="eyebrow">Личный кабинет</span><h1>Мои проекты</h1><p>Всё, что вы опубликовали в каталоге и сохранили в браузере. Пока пусто — раздел пустой; появится первый проект — он сразу окажется здесь.</p></section><div id="note"></div><div id="stats" class="grid"></div><div class="tabs" id="tabs"><span class="on" data-f="all">Все</span><span data-f="Проект">Проекты</span><span data-f="Товар">Товары</span></div><div id="items" class="cards"></div></main><footer>多夫ETA · платёжная система не подключена: добавление в корзину не является оплатой.</footer><script>const {esc,api,ls,money}=DofUI;let F='all',D={projects:[],products:[],local:false};
+</script><script>(() => {
+  const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+  const messages = {
+    AUTH_DATABASE_REQUIRED: 'Аккаунты пока недоступны: серверу нужна настроенная база данных.',
+    ACCOUNT_ALREADY_EXISTS: 'Аккаунт с таким email уже существует.',
+    EMAIL_OR_PASSWORD_INVALID: 'Проверьте email и пароль (не менее 12 символов).',
+    INVALID_CREDENTIALS: 'Неверный email или пароль.',
+    RATE_LIMIT: 'Слишком много попыток. Попробуйте позже.',
+    ORIGIN_INVALID: 'Запрос отклонён проверкой безопасности.',
+  };
+  const request = async (method, url, data) => {
+    const response = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: data ? { 'Content-Type': 'application/json' } : {},
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(messages[payload.error] || payload.error || `HTTP ${response.status}`);
+    return payload;
+  };
+
+  async function mount(container, onChange = () => {}) {
+    if (typeof container === 'string') container = document.querySelector(container);
+    if (!container) return null;
+    let mode = 'login';
+    let user = null;
+    const render = () => {
+      if (user) {
+        container.innerHTML = `<div class="card"><div class="row"><span><b>Аккаунт</b> · ${escape(user.email)}</span><button class="btn" data-auth-logout>Выйти</button></div><p class="m">Email не подтверждён: подтвердите его после настройки почтового сервиса.</p></div>`;
+        container.querySelector('[data-auth-logout]').onclick = async () => {
+          try { await request('POST', '/api/auth/logout', {}); user = null; render(); onChange(user); }
+          catch (error) { showError(error); }
+        };
+        return;
+      }
+      container.innerHTML = `<div class="card"><h3>Аккаунт продавца</h3><div class="row"><button class="btn ${mode === 'login' ? 'p' : ''}" data-auth-mode="login">Войти</button><button class="btn ${mode === 'register' ? 'p' : ''}" data-auth-mode="register">Создать аккаунт</button></div><form data-auth-form><p><label>Email <input name="email" type="email" autocomplete="email" required maxlength="254"></label></p>${mode === 'register' ? '<p><label>Имя <input name="name" autocomplete="name" maxlength="60"></label></p>' : ''}<p><label>Пароль <input name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" minlength="${mode === 'register' ? '12' : '1'}" maxlength="128" required></label></p><button class="btn p" type="submit">${mode === 'register' ? 'Создать аккаунт' : 'Войти'}</button> <span data-auth-error class="m" role="status"></span></form><p class="m">Пароль хранится только в виде scrypt-хеша. Подтверждение email и восстановление пароля пока требуют настройки почтового сервиса.</p></div>`;
+      container.querySelectorAll('[data-auth-mode]').forEach(button => button.onclick = () => { mode = button.dataset.authMode; render(); });
+      container.querySelector('[data-auth-form]').onsubmit = async event => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const errorNode = container.querySelector('[data-auth-error]');
+        errorNode.textContent = 'Загрузка…';
+        try {
+          const result = await request('POST', `/api/auth/${mode}`, {
+            email: form.get('email'), password: form.get('password'), name: form.get('name') || '',
+          });
+          user = result.user;
+          render();
+          onChange(user);
+        } catch (error) { errorNode.textContent = error.message; }
+      };
+    };
+    const showError = error => {
+      container.innerHTML = `<div class="note">${escape(error.message)}</div>`;
+    };
+    try {
+      const result = await request('GET', '/api/auth/me');
+      user = result.user;
+      render();
+      return user;
+    } catch (error) {
+      showError(error);
+      return null;
+    }
+  }
+
+  window.DofetaAuth = { mount, request };
+})();
+</script><script>(() => {
+  const MAX_FILES = 500, MAX_FILE_BYTES = 2 * 1024 * 1024, MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+  const TEXT_EXT = /\.(?:html?|css|m?js|json|txt|xml|svg|md|webmanifest|csv|ya?ml|toml|ini|sh|py|ts|jsx|tsx)$/i;
+  const ignored = name => name.split('/').some(part => ['.git', 'node_modules', '.ds_store', 'thumbs.db', 'desktop.ini'].includes(part.toLowerCase()));
+  const safePath = value => {
+    if (typeof value !== 'string' || !value || value.length > 200 || value.includes('\0') || value.startsWith('/') || /^[a-z]:/i.test(value)) return false;
+    const parts = value.replaceAll('\\', '/').split('/');
+    return parts.length <= 12 && parts.every(part => part && part !== '.' && part !== '..');
+  };
+  const resolvePath = (from, ref) => {
+    if (typeof ref !== 'string' || !ref) return null;
+    let decoded;
+    try { decoded = decodeURIComponent(ref); } catch { return null; }
+    const clean = decoded.replaceAll('\\', '/').split(/[?#]/, 1)[0];
+    if (!clean || clean.startsWith('/') || /^[a-z][a-z\d+.-]*:/i.test(clean)) return null;
+    const parts = (from || 'index.html').split('/').slice(0, -1);
+    for (const part of clean.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') { if (!parts.length) return null; parts.pop(); }
+      else parts.push(part);
+    }
+    const resolved = parts.join('/');
+    return safePath(resolved) ? resolved : null;
+  };
+  const ext = name => (String(name).match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
+  const mime = name => ({
+    html: 'text/html;charset=utf-8', htm: 'text/html;charset=utf-8',
+    css: 'text/css;charset=utf-8', js: 'text/javascript;charset=utf-8', mjs: 'text/javascript;charset=utf-8',
+    json: 'application/json;charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg',
+    jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon',
+    woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf'
+  })[ext(name)] || 'application/octet-stream';
+  const legacyDocument = (html, hasCss, hasJs) => {
+    const links = `${hasCss ? '<link rel="stylesheet" href="style.css">' : ''}`;
+    const scripts = `${hasJs ? '<script src="script.js"><\/script>' : ''}`;
+    if (/<!doctype|<html[\s>]/i.test(html)) {
+      let result = html;
+      if (links && !/<link[^>]+href=["'](?:\.\/)?style\.css["']/i.test(result)) {
+        if (/<\/head>/i.test(result)) result = result.replace(/<\/head>/i, `${links}</head>`);
+        else if (/<html[\s>]/i.test(result)) result = result.replace(/<html([^>]*)>/i, `<html$1><head>${links}</head>`);
+        else result = `<head>${links}</head>${result}`;
+      }
+      if (scripts && !/<script[^>]+src=["'](?:\.\/)?script\.js["']/i.test(result)) {
+        if (/<\/body>/i.test(result)) result = result.replace(/<\/body>/i, `${scripts}</body>`);
+        else if (/<\/html>/i.test(result)) result = result.replace(/<\/html>/i, `${scripts}</html>`);
+        else result += scripts;
+      }
+      return result;
+    }
+    return `<!doctype html><html><head><meta charset="utf-8">${links}</head><body><noscript><div class="noscript-box"><b>JavaScript отключён.</b> Редактор, магазин и кабинет работают только с JavaScript. В Tor Browser нажмите на щит в панели инструментов → «Standard» (или «Safer», если разрешены скрипты для .onion) и обновите страницу.</div></noscript>${html}${scripts}</body></html>`;
+  };
+  function migrate(project = {}) {
+    const existing = Array.isArray(project.files) && project.files.some(file => typeof file?.path === 'string');
+    let files;
+    if (existing) {
+      files = project.files.map(file => {
+        const path = String(file.path || '');
+        return file.type === 'text' || typeof file.content === 'string'
+          ? { path, type: 'text', content: String(file.content ?? ''), size: Number(file.size) || new Blob([String(file.content ?? '')]).size }
+          : { path, type: 'binary', url: String(file.url || ''), size: Number(file.size) || Math.floor((String(file.url || '').split(',', 2)[1] || '').length * 3 / 4) };
+      });
+    } else {
+      const html = String(project.html ?? '');
+      const css = String(project.css ?? ''), js = String(project.js ?? '');
+      files = [{ path: 'index.html', type: 'text', content: legacyDocument(html, !!css, !!js) }];
+      if (css) files.push({ path: 'style.css', type: 'text', content: css });
+      if (js) files.push({ path: 'script.js', type: 'text', content: js });
+      for (const file of Array.isArray(project.files) ? project.files : []) {
+        const path = String(file.path ?? file.name ?? '');
+        if (safePath(path)) files.push({ path, type: 'binary', url: String(file.url || ''), size: Number(file.size) || Math.floor((String(file.url || '').split(',', 2)[1] || '').length * 3 / 4) });
+      }
+    }
+    const isHtml = file => file.type === 'text' && /\.html?$/i.test(file.path);
+    const requestedEntry = safePath(project.entry)
+      ? files.find(file => file.path.toLowerCase() === project.entry.toLowerCase() && isHtml(file))
+      : null;
+    const defaultEntry = requestedEntry
+      || files.find(file => file.path.toLowerCase() === 'index.html' && isHtml(file))
+      || files.find(isHtml);
+    return {
+      ...project,
+      entry: defaultEntry?.path || (safePath(project.entry) ? project.entry : 'index.html'),
+      files
+    };
+  }
+  function textFile(path, content = '') { return { path, type: 'text', content, size: new Blob([content]).size }; }
+  function readFile(file) {
+    if (file.type === 'text') return Promise.resolve(new TextEncoder().encode(file.content || ''));
+    const raw = String(file.url || '').split(',', 2)[1] || '';
+    const binary = atob(raw), bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return Promise.resolve(bytes);
+  }
+  window.DofetaVfs = { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, TEXT_EXT, ignored, safePath, resolvePath, mime, migrate, textFile, readFile };
+})();
+</script><script>(() => {
+  const encoder = new TextEncoder();
+  const CRC_TABLE = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    CRC_TABLE[n] = c >>> 0;
+  }
+  const crc32 = data => {
+    let crc = 0xffffffff;
+    for (const byte of data) crc = CRC_TABLE[(crc ^ byte) & 255] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const u16 = (view, offset, value) => view.setUint16(offset, value, true);
+  const u32 = (view, offset, value) => view.setUint32(offset, value, true);
+  async function create(files) {
+    const locals = [], centrals = [];
+    let offset = 0;
+    for (const file of files) {
+      const name = encoder.encode(file.path), data = await window.DofetaVfs.readFile(file), crc = crc32(data);
+      const local = new Uint8Array(30 + name.length), lv = new DataView(local.buffer);
+      u32(lv, 0, 0x04034b50); u16(lv, 4, 20); u16(lv, 6, 0x0800); u16(lv, 8, 0);
+      u32(lv, 14, crc); u32(lv, 18, data.length); u32(lv, 22, data.length);
+      u16(lv, 26, name.length); local.set(name, 30);
+      const central = new Uint8Array(46 + name.length), cv = new DataView(central.buffer);
+      u32(cv, 0, 0x02014b50); u16(cv, 4, 20); u16(cv, 6, 20); u16(cv, 8, 0x0800);
+      u32(cv, 16, crc); u32(cv, 20, data.length); u32(cv, 24, data.length);
+      u16(cv, 28, name.length); u32(cv, 42, offset); central.set(name, 46);
+      locals.push(local, data); centrals.push(central);
+      offset += local.length + data.length;
+    }
+    const centralSize = centrals.reduce((sum, item) => sum + item.length, 0);
+    const end = new Uint8Array(22), ev = new DataView(end.buffer);
+    u32(ev, 0, 0x06054b50); u16(ev, 8, files.length); u16(ev, 10, files.length);
+    u32(ev, 12, centralSize); u32(ev, 16, offset);
+    return new Blob([...locals, ...centrals, end], { type: 'application/zip' });
+  }
+  window.DofetaZip = { create };
+})();
+</script><script>(() => {
+  const V = () => window.DofetaVfs;
+  const external = value => /^(?:https?:|data:|blob:|#|\/\/|mailto:|tel:|javascript:|about:)/i.test(value.trim());
+  const toBase64 = bytes => {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  };
+  const dataUrl = (path, content) => `data:${V().mime(path)};base64,${toBase64(new TextEncoder().encode(content))}`;
+  const rewriteCss = (source, from, blobs) => source.replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi, (whole, quote, reference) => {
+    const value = reference.trim();
+    if (external(value)) return whole;
+    const path = V().resolvePath(from, value), url = path && blobs.get(path.toLowerCase());
+    return url ? `url("${url}")` : whole;
+  }).replace(/(@import\s+)(["'])([^"']+)\2/gi, (whole, prefix, quote, reference) => {
+    const url = external(reference) ? reference : V().resolvePath(from, reference);
+    const blob = url && blobs.get(url.toLowerCase());
+    return blob ? `${prefix}"${blob}"` : whole;
+  });
+  function moduleBundle(entryPath, files, sourceOverride) {
+    const visited = new Map();
+    const compile = (file, sourceOverride) => {
+      const key = file.path.toLowerCase();
+      if (visited.has(key)) return;
+      visited.set(key, '');
+      let source = sourceOverride ?? file.content;
+      const imports = [];
+      source = source.replace(/\bimport\s+([^;\n]*?)\s+from\s*(["'])([^"']+)\2\s*;?/g, (_, clause, quote, specifier) => {
+        const path = V().resolvePath(file.path, specifier), dependency = path && files.get(path.toLowerCase());
+        if (!dependency || dependency.type !== 'text' || !/\.(?:m?js)$/i.test(path)) throw new Error(`Не найден модуль ${specifier} (из ${file.path})`);
+        compile(dependency);
+        imports.push({ clause: clause.trim(), path });
+        return '';
+      });
+      source = source.replace(/\bimport\s*(["'])([^"']+)\1\s*;?/g, (_, quote, specifier) => {
+        const path = V().resolvePath(file.path, specifier), dependency = path && files.get(path.toLowerCase());
+        if (!dependency || dependency.type !== 'text' || !/\.(?:m?js)$/i.test(path)) throw new Error(`Не найден модуль ${specifier} (из ${file.path})`);
+        compile(dependency); imports.push({ clause: '', path }); return '';
+      });
+      const bindings = imports.map(({ clause, path }) => {
+        if (!clause) return `__dofetaLoad(${JSON.stringify(path)});`;
+        const sections = clause.split(',').map(part => part.trim());
+        const lines = [];
+        if (sections[0] && !sections[0].startsWith('{') && !sections[0].startsWith('*')) {
+          lines.push(`const ${sections.shift()}=__dofetaLoad(${JSON.stringify(path)}).default;`);
+        }
+        for (const section of sections) {
+          if (section.startsWith('{')) {
+            const names = section.slice(1, section.lastIndexOf('}')).split(',').map(value => value.trim()).filter(Boolean)
+              .map(value => value.includes(' as ') ? value.replace(/\s+as\s+/, ': ') : value).join(',');
+            if (names) lines.push(`const {${names}}=__dofetaLoad(${JSON.stringify(path)});`);
+          } else if (section.startsWith('* as ')) {
+            lines.push(`const ${section.slice(5).trim()}=__dofetaLoad(${JSON.stringify(path)});`);
+          }
+        }
+        return lines.join('');
+      }).join('');
+      const exported = [];
+      source = source.replace(/\bexport\s*\{\s*([^}]+)\s*\}\s*from\s*(["'])([^"']+)\2\s*;?/g, (_, list, quote, specifier) => {
+        const path = V().resolvePath(file.path, specifier), dependency = path && files.get(path.toLowerCase());
+        if (!dependency || dependency.type !== 'text') throw new Error(`Не найден модуль ${specifier} (из ${file.path})`);
+        compile(dependency);
+        for (const part of list.split(',')) {
+          const [original, alias] = part.trim().split(/\s+as\s+/);
+          exported.push(`exports[${JSON.stringify(alias || original)}]=__dofetaLoad(${JSON.stringify(path)})[${JSON.stringify(original)}];`);
+        }
+        return '';
+      });
+      source = source.replace(/\bexport\s*\{\s*([^}]+)\s*\}\s*;?/g, (_, list) => {
+        for (const part of list.split(',')) {
+          const [original, alias] = part.trim().split(/\s+as\s+/);
+          exported.push(`exports[${JSON.stringify(alias || original)}]=${original};`);
+        }
+        return '';
+      });
+      source = source.replace(/\bexport\s+(const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g, (_, kind, name) => {
+        exported.push(`exports[${JSON.stringify(name)}]=${name};`);
+        return `${kind} ${name}`;
+      });
+      source = source.replace(/\bexport\s+default\s+function\s+([A-Za-z_$][\w$]*)/g, (_, name) => {
+        exported.push(`exports.default=${name};`); return `function ${name}`;
+      });
+      source = source.replace(/\bexport\s+default\s+class\s+([A-Za-z_$][\w$]*)/g, (_, name) => {
+        exported.push(`exports.default=${name};`); return `class ${name}`;
+      });
+      source = source.replace(/\bexport\s+default\s+/g, 'exports.default=');
+      visited.set(key, `function(exports,__dofetaLoad){${bindings}${source}\n${exported.join('')}}`);
+    };
+    const entry = files.get(entryPath.toLowerCase());
+    if (!entry || entry.type !== 'text') throw new Error(`Не найден ES-модуль: ${entryPath}`);
+    compile(entry, sourceOverride);
+    const factories = [...visited].map(([key, code]) => `${JSON.stringify(key)}:${code}`).join(',');
+    return `var __dofetaModules=Object.create(null),__dofetaFactories={${factories}};function __dofetaLoad(p){if(__dofetaModules[p])return __dofetaModules[p];var e=__dofetaModules[p]={};__dofetaFactories[p](e,__dofetaLoad);return e}__dofetaLoad(${JSON.stringify(entryPath.toLowerCase())});`;
+  }
+  const attrs = (element, names, from, blobs) => {
+    for (const name of names) {
+      const value = element.getAttribute(name);
+      if (!value || external(value)) continue;
+      const path = V().resolvePath(from, value), url = path && blobs.get(path.toLowerCase());
+      if (url) element.setAttribute(name, url);
+    }
+  };
+  async function createSite(project) {
+    const p = V().migrate(project), entries = p.files || [], blobs = new Map();
+    const files = new Map(entries.map(file => [file.path.toLowerCase(), file]));
+    for (const file of entries) if (file.type === 'binary') {
+      blobs.set(file.path.toLowerCase(), file.url);
+    }
+    for (const file of entries) if (file.type === 'text' && !/\.(?:css|html?)$/i.test(file.path) && !/\.(?:m?js)$/i.test(file.path)) {
+      blobs.set(file.path.toLowerCase(), dataUrl(file.path, file.content));
+    }
+    for (const file of entries) if (file.type === 'text' && /\.(?:m?js)$/i.test(file.path)) {
+      blobs.set(file.path.toLowerCase(), dataUrl(file.path, file.content));
+    }
+    for (const file of entries) if (file.type === 'text' && /\.css$/i.test(file.path)) {
+      blobs.set(file.path.toLowerCase(), dataUrl(file.path, rewriteCss(file.content, file.path, blobs)));
+    }
+    const token = crypto.randomUUID ? uuid() : `${Date.now()}-${Math.random()}`;
+    const resolveTarget = (from, href) => {
+      if (external(href)) return null;
+      return V().resolvePath(from, href);
+    };
+    function page(entryPath) {
+      const file = files.get(entryPath.toLowerCase());
+      if (!file || file.type !== 'text' || !/\.html?$/i.test(entryPath)) throw new Error(`Не найдена HTML-страница: ${entryPath}`);
+      const parser = new DOMParser(), parsed = parser.parseFromString(file.content, 'text/html');
+      for (const link of parsed.querySelectorAll('link[href]')) {
+        if (link.rel.toLowerCase() !== 'stylesheet') continue;
+        const href = link.getAttribute('href');
+        if (external(href)) continue;
+        const cssPath = V().resolvePath(entryPath, href), cssFile = cssPath && files.get(cssPath.toLowerCase());
+        if (!cssFile || cssFile.type !== 'text') continue;
+        const style = parsed.createElement('style'); style.textContent = rewriteCss(cssFile.content, cssPath, blobs);
+        link.replaceWith(style);
+      }
+      for (const node of parsed.querySelectorAll('[src], [poster], [data-src]')) {
+        if (node.tagName !== 'SCRIPT') attrs(node, ['src', 'poster', 'data-src'], entryPath, blobs);
+      }
+      for (const node of parsed.querySelectorAll('[style]')) node.setAttribute('style', rewriteCss(node.getAttribute('style'), entryPath, blobs));
+      for (const node of parsed.querySelectorAll('style')) node.textContent = rewriteCss(node.textContent, entryPath, blobs);
+      for (const node of parsed.querySelectorAll('link[href]')) attrs(node, ['href'], entryPath, blobs);
+      for (const node of parsed.querySelectorAll('script[src]')) {
+        const original = node.getAttribute('src'), scriptPath = V().resolvePath(entryPath, original);
+        const target = scriptPath && blobs.get(scriptPath.toLowerCase());
+        if (target && node.type !== 'module') node.setAttribute('src', target);
+        else if (node.type === 'module' && scriptPath) {
+          node.removeAttribute('src'); node.removeAttribute('type');
+          node.textContent = moduleBundle(scriptPath, files).replace(/<\/script/gi, '<\\/script');
+        }
+      }
+      for (const node of parsed.querySelectorAll('script[type="module"]:not([src])')) {
+        node.removeAttribute('type');
+        node.textContent = moduleBundle(entryPath, files, node.textContent).replace(/<\/script/gi, '<\\/script');
+      }
+      const base = parsed.createElement('base'); base.href = 'https://dofeta.invalid/' + entryPath.split('/').map(encodeURIComponent).join('/');
+      parsed.head.prepend(base);
+      const bridge = parsed.createElement('script');
+      bridge.textContent = `document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href]");if(!a||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||a.target&&a.target!=="_self")return;var h=a.getAttribute("href");if(!h||/^(?:https?:|data:|blob:|#|\\/\\/|mailto:|tel:|javascript:)/i.test(h))return;e.preventDefault();parent.postMessage({__dofeta:"${token}",from:"${entryPath}",href:h},"*")},true);`;
+      parsed.body.append(bridge);
+      return '<!doctype html>' + parsed.documentElement.outerHTML;
+    }
+    return { page, resolveTarget, entry: p.entry || 'index.html', files };
+  }
+  function launch(project, frame, onError = () => {}) {
+    let site, closed = false;
+    const show = path => { try { frame.srcdoc = site.page(path); } catch (error) { onError(error); } };
+    const onMessage = event => {
+      if (event.source !== frame.contentWindow || event.data?.__dofeta !== siteToken) return;
+      const target = site.resolveTarget(event.data.from, event.data.href);
+      if (target && site.files.has(target.toLowerCase())) show(target);
+    };
+    let siteToken;
+    createSite(project).then(created => {
+      if (closed) return;
+      site = created;
+      const bridgeScript = created.page(created.entry);
+      const tokenMatch = bridgeScript.match(/__dofeta:"([^"]+)"/);
+      siteToken = tokenMatch?.[1];
+      window.addEventListener('message', onMessage);
+      frame.srcdoc = bridgeScript;
+    }).catch(onError);
+    return () => {
+      closed = true; window.removeEventListener('message', onMessage);
+      frame.srcdoc = '';
+    };
+  }
+  function singlePage(project) {
+    const p = V().migrate(project), files = new Map(p.files.map(file => [file.path.toLowerCase(), file]));
+    const entry = files.get(String(p.entry).toLowerCase());
+    if (!entry || entry.type !== 'text') throw new Error('Не найдена главная HTML-страница');
+    const document = new DOMParser().parseFromString(entry.content, 'text/html');
+    const inlineUrl = async (value, from) => {
+      if (external(value)) return value;
+      const resolved = V().resolvePath(from, value), file = resolved && files.get(resolved.toLowerCase());
+      if (!file) return value;
+      if (file.type === 'binary') return file.url;
+      const encoded = toBase64(new TextEncoder().encode(file.content || ''));
+      return `data:${V().mime(file.path).split(';')[0]};base64,${encoded}`;
+    };
+    const inlineCss = async (source, from) => {
+      const matches = [...source.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi)];
+      let output = source;
+      for (const match of matches) {
+        const url = await inlineUrl(match[2].trim(), from);
+        output = output.replace(match[0], `url("${url}")`);
+      }
+      return output;
+    };
+    return (async () => {
+      for (const link of [...document.querySelectorAll('link[rel=stylesheet][href]')]) {
+        const href = link.getAttribute('href'), resolved = V().resolvePath(p.entry, href), file = resolved && files.get(resolved.toLowerCase());
+        if (file?.type === 'text') {
+          const style = document.createElement('style'); style.textContent = await inlineCss(file.content, resolved);
+          link.replaceWith(style);
+        }
+      }
+      for (const node of document.querySelectorAll('[src], [poster]')) {
+        for (const attr of ['src', 'poster']) {
+          if (node.hasAttribute(attr)) node.setAttribute(attr, await inlineUrl(node.getAttribute(attr), p.entry));
+        }
+      }
+      for (const script of [...document.querySelectorAll('script[src]')]) {
+        const resolved = V().resolvePath(p.entry, script.getAttribute('src')), file = resolved && files.get(resolved.toLowerCase());
+        if (file?.type === 'text') { script.removeAttribute('src'); script.textContent = file.content; }
+      }
+      for (const style of document.querySelectorAll('style')) style.textContent = await inlineCss(style.textContent, p.entry);
+      for (const node of document.querySelectorAll('[style]')) node.setAttribute('style', await inlineCss(node.getAttribute('style'), p.entry));
+      return '<!doctype html>' + document.documentElement.outerHTML;
+    })();
+  }
+  window.DofetaRunner = { createSite, launch, singlePage, compileModuleBundle: moduleBundle };
+})();
+</script></head><body><header><a class="logo" href="../market.html"><i></i>多夫ETA</a><nav><a class="btn" href="../market.html">Магазин</a><a class="btn" href="../editor.html">Редактор</a><a class="btn on" href="my.html">Мои проекты</a><a class="btn" href="settings.html">Настройки</a><a class="btn" href="help.html">Помощь</a></nav></header><main><section class="hero slim"><span class="eyebrow">Личный кабинет</span><h1>Мои проекты</h1><p>Всё, что вы опубликовали в каталоге и сохранили в браузере. Пока пусто — раздел пустой; появится первый проект — он сразу окажется здесь.</p></section><div id="note"></div><div id="auth-panel"></div><section id="connect-panel"></section><section id="orders-panel"></section><div id="stats" class="grid"></div><div class="tabs" id="tabs"><span class="on" data-f="all">Все</span><span data-f="Проект">Проекты</span><span data-f="Товар">Товары</span></div><div id="items" class="cards"></div></main><footer>Оплата подтверждается только webhook Stripe. Ссылка выдачи является внешней ссылкой продавца и может быть переслана.</footer><script>const {esc,api,ls,money}=DofUI;let F='all',D={projects:[],products:[],local:false},AUTH_USER=null;
 const rows=()=>[...D.projects.map(x=>({id:x.id,t:'Проект',n:x.name,d:x.desc||'',pr:x.price,at:x.at,k:'projects'})),...D.products.map(x=>({id:x.id,t:'Товар',n:x.n,d:x.d||'',pr:x.pr,at:x.at,k:'products'}))];
+const projectKey=id=>ls.get('dofeta:project-key:'+id);
+const fileName=name=>(name||'project').replace(/[^\wа-яё.-]+/gi,'_')||'project';
+const downloadProject=async id=>{let project;if(D.local)project=ls.json('lab').find(x=>x.id===id);else{const key=projectKey(id);if(!key)throw new Error('Ключ редактирования не найден в этом браузере. Откройте проект на устройстве, где он был создан.');project=await api('/api/projects/'+encodeURIComponent(id)+'/source',{headers:{'X-Project-Key':key}})}if(!project)throw new Error('Исходники проекта не найдены');project=DofetaVfs.migrate(project);const files=project.files.filter(f=>!f.path.endsWith('/.dofeta-folder')),pages=files.filter(f=>f.type==='text'&&/\.html?$/i.test(f.path)),extra=files.filter(f=>f.path!==project.entry&&!/^(?:style\.css|script\.js)$/i.test(f.path)),entry=files.find(f=>f.path===project.entry),hasModules=entry?.type==='text'&&(/<script[^>]+type=["']module/i.test(entry.content)||/\b(?:import|export)\s+(?:[^'"]*?\s+from\s*)?["']\.{1,2}\//.test(entry.content)),multi=pages.length>1||extra.length>0||files.some(f=>f.path.includes('/'))||hasModules;let blob,name;if(multi){blob=await DofetaZip.create(files);name=fileName(project.name)+'.zip'}else{blob=new Blob([await DofetaRunner.singlePage(project)],{type:'text/html;charset=utf-8'});name=fileName(project.name)+'.html'}const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)};
 function draw(){const all=rows(),r=all.filter(x=>F==='all'||x.t===F);
 document.querySelector('#stats').innerHTML=[['Проекты',D.projects.length],['Товары',D.products.length],['Всего',all.length]].map(x=>`<div><span class="m">${x[0]}</span><b>${x[1]}</b></div>`).join('');
-document.querySelector('#items').innerHTML=r.length?r.map(x=>`<article class="card"><div class="row"><b>${esc(x.n)}</b><span class="tag">${x.t}</span></div><p class="m">${esc(x.d).slice(0,160)||'Без описания'}</p><div class="row"><span class="pr">${+x.pr>0?money(x.pr):'Бесплатно'}</span><span class="m">${x.at?new Date(x.at).toLocaleDateString('ru-RU'):''}</span></div><div class="row" style="margin-top:12px"><a class="btn" href="${x.t==='Проект'?'../editor.html':'../market.html#seller'}">Открыть</a><button class="btn" data-del="${esc(x.id)}" data-k="${x.k}">Удалить</button></div></article>`).join(''):`<div class="empty"><div class="ico">${F==='Товар'?'🛍':'📦'}</div><h3>${F==='Товар'?'Товаров пока нет':'Проектов пока нет'}</h3><p class="m">Создайте проект в редакторе и нажмите «Опубликовать» — он появится здесь.</p><a class="btn p" href="../editor.html">Открыть редактор</a></div>`;
+document.querySelector('#items').innerHTML=r.length?r.map(x=>`<article class="card"><div class="row"><b>${esc(x.n)}</b><span class="tag">${x.t}</span></div><p class="m">${esc(x.d).slice(0,160)||'Без описания'}</p><div class="row"><span class="pr">${+x.pr>0?money(x.pr):'Бесплатно'}</span><span class="m">${x.at?new Date(x.at).toLocaleDateString('ru-RU'):''}</span></div><div class="row" style="margin-top:12px"><a class="btn" href="${x.t==='Проект'?'../editor.html':'../market.html#seller'}">Открыть</a>${x.t==='Проект'?`<button class="btn" data-download="${esc(x.id)}">⬇ Скачать</button>`:''}<button class="btn" data-del="${esc(x.id)}" data-k="${x.k}">Удалить</button></div></article>`).join(''):`<div class="empty"><div class="ico">${F==='Товар'?'🛍':'📦'}</div><h3>${F==='Товар'?'Товаров пока нет':'Проектов пока нет'}</h3><p class="m">Создайте проект в редакторе и нажмите «Опубликовать» — он появится здесь.</p><a class="btn p" href="../editor.html">Открыть редактор</a></div>`;
+document.querySelectorAll('[data-download]').forEach(b=>b.onclick=()=>downloadProject(b.dataset.download).catch(e=>alert(e.message)));
 document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{if(!confirm('Удалить публикацию?'))return;try{if(D.local){ls.set('lab',JSON.stringify(ls.json('lab').filter(i=>i.id!=b.dataset.del)));D.projects=D.projects.filter(i=>i.id!=b.dataset.del);return draw()}const o={method:'DELETE'};if(b.dataset.k==='projects'){const key=ls.get('dofeta:project-key:'+b.dataset.del);if(!key)throw new Error('Ключ редактирования не найден в этом браузере. Удалить проект можно с устройства, где он был создан.');o.body=JSON.stringify({editKey:key})}await api('/api/'+b.dataset.k+'/'+b.dataset.del,o);load()}catch(e){alert(e.message)}})}
 async function load(){try{const d=await api('/api/me/items');D={projects:d.projects||[],products:d.products||[],local:false};document.querySelector('#note').innerHTML=''}catch(e){D={projects:ls.json('lab').map(x=>({id:x.id,name:x.name,desc:x.desc,price:x.price,at:x.at})),products:[],local:true};document.querySelector('#note').innerHTML='<div class="note">Сервер недоступен — показаны проекты, сохранённые в этом браузере. Запустите <b>npm start</b>, чтобы видеть общий каталог.</div>'}draw()}
-document.querySelectorAll('#tabs span').forEach(t=>t.onclick=()=>{F=t.dataset.f;document.querySelectorAll('#tabs span').forEach(s=>s.classList.toggle('on',s===t));draw()});load();</script></body></html>
+const orderStatus=s=>({pending:'Ожидает подтверждения Stripe',paid:'Оплачен',failed:'Не оплачен',expired:'Сессия истекла',refunded:'Возврат'}[s]||'Неизвестный статус');
+async function renderFinance(){const connect=document.querySelector('#connect-panel'),panel=document.querySelector('#orders-panel');if(!AUTH_USER){connect.innerHTML='<div class="card"><h2>Выплаты продавцу</h2><p class="m">Войдите в аккаунт, чтобы подключить Stripe Express.</p></div>';panel.innerHTML='';return}
+ let state;try{state=await DofetaAuth.request('GET','/api/connect/status')}catch(error){connect.innerHTML=`<div class="note">${esc(error.message)}</div>`;panel.innerHTML='';return}
+ const account=state.account,returning=new URLSearchParams(location.search).get('stripe');connect.innerHTML=`<div class="card"><h2>Выплаты продавцу · Stripe Express</h2><p>${account?(account.chargesEnabled&&account.payoutsEnabled&&account.detailsSubmitted?'Подключён и готов к оплатам/выплатам.':'Подключение создано; Stripe ещё проверяет данные.'):'Stripe ещё не подключён.'}</p>${returning?'<p class="note">Возврат с Stripe получен. Сам переход не подтверждает верификацию — ниже статус из API Stripe.</p>':''}<p class="m">Страны продавцов, разрешённые настройкой сервера: ${esc((state.countries||[]).join(', '))}. Поддержка зависит также от включённых стран в Stripe Dashboard.</p>${!account?`<label>Страна аккаунта <select id="connect-country">${(state.countries||[]).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></label>`:''}<p><button class="btn p" id="connect-stripe">${account?'Продолжить проверку Stripe':'Подключить выплаты (Stripe)'}</button></p><span id="connect-error" class="m" role="status"></span></div>`;
+ document.querySelector('#connect-stripe').onclick=async()=>{const button=document.querySelector('#connect-stripe'),error=document.querySelector('#connect-error');button.disabled=true;error.textContent='Создаём защищённую ссылку…';try{const result=await DofetaAuth.request('POST','/api/connect/account-link',{country:document.querySelector('#connect-country')?.value});location.assign(result.url)}catch(e){error.textContent=e.message;button.disabled=false}};
+ try{const result=await DofetaAuth.request('GET','/api/me/orders'),orders=result.orders||[];panel.innerHTML=`<h2>Заказы и продажи</h2>${orders.length?orders.map(order=>`<article class="card"><div class="row"><b>${order.side==='buyer'?'Покупка':'Продажа'} · ${esc(orderStatus(order.status))}</b><span>${money(order.amountCents/100)}</span></div><p class="m">${order.items.map(item=>`${esc(item.name)} × ${item.quantity}`).join(', ')} · ${order.createdAt?new Date(order.createdAt).toLocaleString('ru-RU'):''}</p>${order.side==='buyer'&&order.status==='paid'?`<button class="btn" data-delivery-order="${esc(order.id)}">Получить ссылку выдачи</button><span class="m" data-delivery-result="${esc(order.id)}"></span>`:''}</article>`).join(''):'<p class="m">Подтверждённых заказов пока нет.</p>'}`;
+ panel.querySelectorAll('[data-delivery-order]').forEach(button=>button.onclick=async()=>{const id=button.dataset.deliveryOrder,resultNode=panel.querySelector(`[data-delivery-result="${id}"]`);button.disabled=true;try{const result=await DofetaAuth.request('GET',`/api/me/orders/${encodeURIComponent(id)}/delivery`);resultNode.innerHTML=(result.links||[]).map(link=>{const target=new URL(link.url);if(target.protocol!=='https:')throw new Error('Ссылка выдачи должна использовать HTTPS');return `<a class="btn" href="${esc(target.href)}" target="_blank" rel="noopener noreferrer">${esc(link.name)} · открыть</a>`}).join(' ')}catch(error){resultNode.textContent=error.message}finally{button.disabled=false}});
+ }catch(error){panel.innerHTML=`<div class="note">${esc(error.message)}</div>`}}
+document.querySelectorAll('#tabs span').forEach(t=>t.onclick=()=>{F=t.dataset.f;document.querySelectorAll('#tabs span').forEach(s=>s.classList.toggle('on',s===t));draw()});load();DofetaAuth.mount('#auth-panel',user=>{AUTH_USER=user;renderFinance()}).then(user=>{AUTH_USER=user;renderFinance()});</script></body></html>

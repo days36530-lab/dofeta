@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Лунная студия — пример проекта</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html"><img src="img/logo.svg" alt="" width="28" height="28"> Лунная студия</a>
+    <nav>
+      <a href="index.html" class="active">Главная</a>
+      <a href="about.html">О проекте</a>
+      <button id="theme" class="ghost" type="button" aria-label="Сменить тему">🌓</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">Пример многофайлового проекта</p>
+        <h1>Сайт, который собран из <span class="grad">папок и файлов</span></h1>
+        <p class="lead">HTML, CSS и JavaScript лежат в разных папках, страницы ссылаются друг на друга, а картинки подключены по относительным путям. Откройте файлы слева и меняйте всё, что хотите.</p>
+        <div class="actions">
+          <a class="btn primary" href="#demo">Попробовать</a>
+          <a class="btn" href="about.html">Как это устроено</a>
+        </div>
+      </div>
+      <img class="hero-img" src="img/hero.svg" alt="Иллюстрация: планета и луна">
+    </section>
+
+    <section class="cards" aria-label="Что внутри">
+      <article class="card"><h3>📁 Папки</h3><p><code>css/</code>, <code>js/</code>, <code>img/</code> — как в настоящем проекте.</p></article>
+      <article class="card"><h3>🔗 Страницы</h3><p>Переход между <code>index.html</code> и <code>about.html</code> работает внутри превью.</p></article>
+      <article class="card"><h3>⚙️ JavaScript</h3><p>Счётчик, список дел и тёмная/светлая тема в <code>js/app.js</code>.</p></article>
+    </section>
+
+    <section id="demo" class="demo">
+      <h2>Живая демонстрация</h2>
+      <div class="grid2">
+        <div class="panel">
+          <h3>Счётчик</h3>
+          <p class="big" id="count">0</p>
+          <div class="actions">
+            <button class="btn" id="minus" type="button">−1</button>
+            <button class="btn primary" id="plus" type="button">+1</button>
+            <button class="btn ghost" id="reset" type="button">Сброс</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>Список дел</h3>
+          <form id="todo-form" class="row">
+            <input id="todo-input" placeholder="Новая задача…" autocomplete="off" required>
+            <button class="btn primary" id="todo-add" type="button">Добавить</button>
+          </form>
+          <ul id="todo-list" class="todo"></ul>
+          <p class="muted" id="todo-empty">Пока пусто. Добавьте первую задачу.</p>
+        </div>
+      </div>
+      <blockquote class="quote" id="quote"></blockquote>
+      <button class="btn ghost" id="next-quote" type="button">Другая цитата</button>
+    </section>
+  </main>
+
+  <footer class="foot">Сделано как пример для редактора · <a href="about.html">О проекте</a></footer>
+
+  <script src="js/quotes.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

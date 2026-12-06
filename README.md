@@ -22,9 +22,18 @@ npm start
 - `npm test` — тесты.
 - `npm run seed` — безопасно добавить демо-данные в отсутствующие коллекции.
 - `npm run backup` — копия JSON-данных в `backups/`.
+- `npm run db:import` — показать план переноса JSON-коллекций в Supabase без записи.
+- `npm run db:export -- --output-dir=backups/supabase-snapshot` — показать план экспорта Supabase в JSON.
 
 ## Важно
-Платёжная система не подключена. Добавление в корзину не является оплатой. В production без `ADMIN_PASSWORD` сервер не запустится. Подключите постоянное хранилище и полноценную авторизацию. Подробности: `docs/`.
+Stripe Connect Express и hosted Checkout-код реализованы, но финансовые маршруты закрыты до подключения Supabase/Stripe и ручной настройки webhook. Начинайте только с тестовых ключей. Подробности подключения и ограничения: `docs/DEPLOY.md` и `docs/IMPLEMENTATION_STATUS.md`.
+
+### Supabase
+Сервер может хранить данные в Supabase PostgreSQL. Выполните `migrations/001_supabase_storage.sql` в SQL Editor проекта Supabase и задайте `SUPABASE_DB_URL` в секретах сервера (для Render используйте Session pooler). Эта переменная выбирает Supabase вместо локального JSON-хранилища; ключи БД не помещайте в frontend или Git.
+
+Для Stripe дополнительно примените `migrations/002_stripe_payments.sql`; настройте серверные секреты Stripe и webhook по инструкции `docs/DEPLOY.md`. Не включайте live-режим до проверки тестового checkout.
+
+Перед импортом существующих данных сделайте `npm run backup`, выполните dry run через `npm run db:import`, затем применяйте импорт только с проверенной папкой резервной копии: `npm run db:import -- --apply --backup-dir=backups/<папка>`. Импорт остановится, если таблица Supabase уже содержит записи.
 
 ## Запуск проектов
 Кнопка «▶ Запустить» работает у любого посетителя прямо в браузере: приложение, ключи и регистрация не нужны. Проект открывается в изолированном `iframe` (`sandbox="allow-scripts"`). Исходный код проекта виден посетителю, как у любой веб-страницы.

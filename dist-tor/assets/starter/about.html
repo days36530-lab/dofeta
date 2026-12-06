@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>О проекте — Лунная студия</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html"><img src="img/logo.svg" alt="" width="28" height="28"> Лунная студия</a>
+    <nav>
+      <a href="index.html">Главная</a>
+      <a href="about.html" class="active">О проекте</a>
+      <button id="theme" class="ghost" type="button" aria-label="Сменить тему">🌓</button>
+    </nav>
+  </header>
+
+  <main class="narrow">
+    <h1>О проекте</h1>
+    <p class="lead">Это учебный пример: он показывает, как устроен небольшой сайт из нескольких файлов.</p>
+
+    <h2>Структура</h2>
+    <pre class="tree">├── index.html      главная страница
+├── about.html      эта страница
+├── css/
+│   └── style.css   оформление (светлая и тёмная темы)
+├── js/
+│   ├── app.js      логика: счётчик, задачи, тема, форма
+│   └── quotes.js   данные для цитат
+└── img/
+    ├── logo.svg
+    └── hero.svg</pre>
+
+    <h2>Что попробовать</h2>
+    <ol class="steps">
+      <li>Измените цвет в <code>css/style.css</code> (переменная <code>--accent</code>) и запустите проект.</li>
+      <li>Добавьте свою цитату в <code>js/quotes.js</code>.</li>
+      <li>Создайте новую страницу <code>contact.html</code> и добавьте ссылку на неё в меню.</li>
+      <li>Сделайте любую страницу главной через пометку «главная».</li>
+    </ol>
+
+    <h2>Напишите нам</h2>
+    <form id="contact" class="panel" novalidate>
+      <label>Имя <input id="c-name" placeholder="Как вас зовут"></label>
+      <label>Почта <input id="c-mail" type="email" placeholder="you@example.com"></label>
+      <label>Сообщение <textarea id="c-msg" rows="4" placeholder="Ваше сообщение"></textarea></label>
+      <button class="btn primary" id="contact-send" type="button">Отправить</button>
+      <p id="c-status" class="muted" role="status"></p>
+    </form>
+    <p class="muted">Форма ничего никуда не отправляет — это проверка на странице.</p>
+  </main>
+
+  <footer class="foot"><a href="index.html">← На главную</a></footer>
+  <script src="js/app.js"></script>
+</body>
+</html>
