@@ -1,0 +1,142 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const freePort = () => new Promise((ok, no) => { const s = net.createServer(); s.on('error', no); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function startServer(extraEnv = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dofeta-srv-'));
+  const port = await freePort(), adminPort = await freePort();
+  const env = { ...process.env, DATA_DIR: dataDir, PORT: String(port), ADMIN_PORT: String(adminPort), ADMIN_HOST: '127.0.0.1', NODE_ENV: 'test', ADMIN_PASSWORD: '', ADMIN_PASSWORD_HASH: '', TRUST_PROXY: '0', SECURITY_ENROLLMENT_SECRET: '', ...extraEnv };
+  const child = spawn(process.execPath, ['server.js'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', c => { stderr += c; });
+  const server = { dataDir, base: `http://127.0.0.1:${port}`, adminBase: `http://127.0.0.1:${adminPort}`, child, stderr: () => stderr,
+    stop: () => new Promise(ok => { if (child.exitCode !== null) return ok(); child.once('exit', ok); child.kill(); }) };
+  for (let i = 0; i < 100; i++) {
+    if (child.exitCode !== null) break;
+    try { if ((await fetch(server.base + '/api/health')).ok) return server; } catch {}
+    await sleep(100);
+  }
+  throw new Error('server did not start: ' + stderr);
+}
+
+const A = 'user-aaaaaaaa-1', B = 'user-bbbbbbbb-2';
+const api = (srv, uid, method, url, body, headers = {}) => fetch(srv.base + url, { method, headers: { 'X-User-Id': uid, ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+const project = { name: 'Demo', by: 'tester', desc: 'd', price: 0, html: '<h1>hi</h1>', css: '', js: 'console.log(1)', files: [], editKey: 'k'.repeat(40) };
+
+let srv;
+const enrollmentSecret = crypto.randomBytes(24).toString('base64url');
+before(async () => { srv = await startServer({ SECURITY_ENROLLMENT_SECRET: enrollmentSecret }); });
+after(async () => { await srv?.stop(); });
+
+test('health reports the package version and responses carry security headers', async () => {
+  const health = await (await fetch(srv.base + '/api/health')).json();
+  assert.equal(health.version, pkg.version);
+  for (const url of [srv.base + '/', srv.base + '/api/health', srv.adminBase + '/']) {
+    const res = await fetch(url);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', url);
+    assert.equal(res.headers.get('x-frame-options'), 'DENY', url);
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer', url);
+  }
+});
+
+test('admin: no built-in password, generated one works, wrong one is rejected, data needs a session', async () => {
+  const login = pw => fetch(srv.adminBase + '/api/admin/login', { method: 'POST', body: JSON.stringify({ password: pw }) });
+  assert.equal((await login('definitely-wrong-password')).status, 401);
+  const generated = fs.readFileSync(path.join(srv.dataDir, '.admin-password'), 'utf8').trim();
+  const ok = await login(generated);
+  assert.equal(ok.status, 200);
+  const sessionCookie = ok.headers.get('set-cookie').split(';')[0];
+  assert.match(sessionCookie, /^adm=[0-9a-f]{48}$/);
+  assert.equal((await fetch(srv.adminBase + '/api/admin/data')).status, 401);
+  assert.equal((await fetch(srv.adminBase + '/api/admin/data', { headers: { cookie: sessionCookie } })).status, 200);
+});
+
+test('projects: public list hides source and secrets, other users cannot overwrite or delete', async () => {
+  assert.equal((await api(srv, A, 'POST', '/api/projects/p1', project)).status, 200);
+  const list = (await (await api(srv, B, 'GET', '/api/projects')).json()).projects;
+  const item = list.find(x => x.id === 'p1');
+  assert.ok(item);
+  for (const key of ['html', 'css', 'js', 'files', 'editKey', 'editKeyHash', 'owner', 'ownerId']) assert.equal(key in item, false, key);
+  assert.equal((await api(srv, B, 'POST', '/api/projects/p1', { ...project, name: 'hijack' })).status, 403);
+  assert.equal((await api(srv, B, 'DELETE', '/api/projects/p1', { editKey: project.editKey })).status, 403);
+  assert.equal((await api(srv, A, 'DELETE', '/api/projects/p1', {})).status, 403);
+  const noKey = await api(srv, A, 'GET', '/api/projects/p1/source');
+  assert.equal(noKey.status, 403);
+  const withKey = await api(srv, A, 'GET', '/api/projects/p1/source', undefined, { 'X-Project-Key': project.editKey });
+  assert.equal(withKey.status, 200);
+  assert.equal('editKeyHash' in (await withKey.json()), false);
+});
+
+test('browser demo: returns only html/css/js and assets, hides owner and keys, 404 for unknown projects', async () => {
+  const withFile = { ...project, name: 'WithAsset', desc: 'private-description', html: '<img src="./a.png">', files: [{ name: 'a.png', url: 'data:image/png;base64,iVBORw0KGgo=', size: 8 }] };
+  assert.equal((await api(srv, A, 'POST', '/api/projects/p-asset', withFile)).status, 200);
+  const res = await api(srv, B, 'GET', '/api/projects/p-asset/demo');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.mode, 'browser-demo');
+  assert.deepEqual(Object.keys(body.project).sort(), ['css', 'files', 'html', 'id', 'js', 'name']);
+  assert.deepEqual(body.project.files, [{ name: 'a.png', url: 'data:image/png;base64,iVBORw0KGgo=' }]);
+  assert.equal(JSON.stringify(body).includes('private-description'), false);
+  assert.equal((await api(srv, B, 'GET', '/api/projects/no-such-project/demo')).status, 404);
+});
+
+test('browser demo: projects of owners banned from selling are hidden from others but not from the owner', async () => {
+  const C = 'user-cccccccc-3';
+  assert.equal((await api(srv, C, 'POST', '/api/projects/p-banned', { ...project, name: 'Banned' })).status, 200);
+  assert.equal((await api(srv, B, 'GET', '/api/projects/p-banned/demo')).status, 200);
+  const password = fs.readFileSync(path.join(srv.dataDir, '.admin-password'), 'utf8').trim();
+  const login = await fetch(srv.adminBase + '/api/admin/login', { method: 'POST', body: JSON.stringify({ password }) });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const ban = await fetch(srv.adminBase + '/api/admin/ban', { method: 'POST', headers: { cookie }, body: JSON.stringify({ uid: C, scopes: ['sell'], reason: 'test' }) });
+  assert.equal(ban.status, 200);
+  assert.equal((await api(srv, B, 'GET', '/api/projects/p-banned/demo')).status, 404);
+  assert.equal((await api(srv, C, 'GET', '/api/projects/p-banned/demo')).status, 200);
+});
+
+test('marketplace catalog supports server-side search, filters, sorting, pagination, and public item details', async () => {
+  const entries = [
+    ['catalog-a', { n: 'Design Starter', d: 'UI kit', pr: 3, l: 'Design', o: 'Mira' }],
+    ['catalog-b', { n: 'Node API', d: 'Backend template', pr: 12, l: 'Node.js', o: 'Mira' }],
+    ['catalog-c', { n: 'Node Commerce', d: 'Store template', pr: 30, l: 'Node.js', o: 'Mira' }]
+  ];
+  for (const [id, item] of entries) assert.equal((await api(srv, A, 'POST', `/api/products/${id}`, item)).status, 200);
+
+  const filtered = await (await fetch(srv.base + '/api/products?q=NODE&category=Node.js&minPrice=10&maxPrice=20&sort=price-desc')).json();
+  assert.deepEqual(filtered.projects.map(x => x.id), ['catalog-b']);
+  assert.equal(filtered.pagination.total, 1);
+  assert.deepEqual(filtered.categories, ['Design', 'Node.js']);
+
+  const favorites = await (await fetch(srv.base + '/api/products?ids=catalog-a,catalog-c&limit=50')).json();
+  assert.deepEqual(favorites.projects.map(x => x.id), ['catalog-c', 'catalog-a']);
+  const noFavorites = await (await fetch(srv.base + '/api/products?ids=&limit=50')).json();
+  assert.deepEqual(noFavorites.projects, []);
+
+  const page = await (await fetch(srv.base + '/api/products?q=NODE&sort=price-asc&page=2&limit=1')).json();
+  assert.deepEqual(page.projects.map(x => x.id), ['catalog-c']);
+  assert.deepEqual(page.pagination, { total: 2, page: 2, limit: 1, pages: 2 });
+
+  const detail = await fetch(srv.base + '/api/products/catalog-a');
+  assert.equal(detail.status, 200);
+  assert.equal((await detail.json()).n, 'Design Starter');
+});
+
+test('production start without ADMIN_PASSWORD is refused', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dofeta-prod-'));
+  const child = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, NODE_ENV: 'production', ADMIN_PASSWORD: '', ADMIN_PASSWORD_HASH: '', DATA_DIR: dataDir, PORT: String(await freePort()), ADMIN_PORT: String(await freePort()) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', c => { stderr += c; });
+  const code = await new Promise(ok => child.once('exit', ok));
+  assert.equal(code, 1);
+  assert.match(stderr, /ADMIN_PASSWORD_REQUIRED/);
+});

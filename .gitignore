@@ -1,0 +1,12 @@
+node_modules/
+.env
+.DS_Store
+backups/
+data/*.json
+!data/.gitkeep
+*.log
+
+data/app-keys/
+data/security-audit.jsonl
+data/.admin-password
+data/registered-apps.json

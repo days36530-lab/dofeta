@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多夫ETA — Админка</title>
+<style>
+:root{--bg:#fff;--s:#f6f8fa;--b:#d0d7de;--t:#1f2328;--m:#656d76;--a:#0969da;--g:#1a7f37;--r:#cf222e;--y:#9a6700}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--s:#161b22;--b:#30363d;--t:#e6edf3;--m:#8b949e;--a:#4493f8;--g:#3fb950;--r:#f85149;--y:#d29922}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;gap:10px;align-items:center;padding:10px 14px;background:var(--s);border-bottom:1px solid var(--b);flex-wrap:wrap;position:sticky;top:0;z-index:2}
+header nav{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.btn{border:1px solid var(--b);background:var(--s);color:var(--t);padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit;text-decoration:none}
+.btn.on{border-color:var(--a)}.btn.p{background:var(--g);color:#fff;border-color:transparent}.btn.d{color:var(--r)}
+main{max-width:960px;margin:0 auto;padding:14px}
+input[type=text],input[type=password],input[type=number],input:not([type]){width:100%;padding:8px 10px;border:1px solid var(--b);border-radius:8px;background:var(--bg);color:var(--t);font:inherit;margin:4px 0 10px}
+.card{border:1px solid var(--b);border-radius:12px;padding:14px;margin:10px 0}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.m{color:var(--m);font-size:13px}.err{color:var(--r)}
+.tag{font-size:12px;border:1px solid var(--b);border-radius:20px;padding:1px 8px;color:var(--m);white-space:nowrap}
+.tag.r{color:var(--r);border-color:var(--r)}.tag.y{color:var(--y);border-color:var(--y)}
+.badge{background:var(--r);color:#fff;border-radius:20px;padding:0 7px;font-size:12px;margin-left:4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}.grid div{border:1px solid var(--b);border-radius:10px;padding:10px}.grid b{display:block;font-size:22px}
+table{width:100%;border-collapse:collapse;font-size:13px}td{padding:6px 0;border-bottom:1px solid var(--b)}
+.chk{display:flex;gap:8px;align-items:center;margin:6px 0}.chk input{width:auto;margin:0}
+.tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.tools input{width:90px;margin:0}
+</style></head><body>
+<header><b>多夫ETA · Админка</b><nav id="nv"></nav></header>
+<main id="app"></main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const usd=n=>"$"+Number(n||0).toFixed(2);
+const age=at=>at?Math.floor((Date.now()-at)/864e5)+" дн.":"—";
+const when=t=>t?new Date(t).toLocaleString():"—";
+const SC={site:"весь сайт",sell:"нельзя продавать",buy:"нельзя покупать"};
+async function api(m,u,b){const r=await fetch(u,{method:m,headers:{"Content-Type":"application/json"},body:b&&JSON.stringify(b)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j}
+let tab="over",D=null,banT=null,MAIN=7000;
+const site=()=>location.protocol+"//"+location.hostname+":"+MAIN+"/market.html";
+function login(msg=""){$("#nv").innerHTML="";$("#app").innerHTML=`<div class="card"><h2>Вход администратора</h2><input id="pw" type="password" placeholder="Пароль администратора"><div class="err">${esc(msg)}</div><button class="btn p" id="go">Войти</button><p class="m">Введите пароль администратора.</p></div>`;
+ const go=async()=>{try{await api("POST","/api/admin/login",{password:$("#pw").value});panel()}catch(e){login(e.message)}};$("#go").onclick=go;$("#pw").onkeydown=e=>{if(e.key=="Enter")go()}}
+const newReports=()=>D.reports.filter(r=>r.status=="new").length;
+function nav(){const n=newReports();
+ $("#nv").innerHTML=[["over","Обзор"],["rep","Жалобы"+(n?`<span class="badge">${n}</span>`:"")],["usr","Пользователи"],["prod","Товары"],["proj","Проекты"],["fee","Комиссия"]].map(([k,t])=>`<button class="btn ${tab==k?"on":""}" data-t="${k}">${t}</button>`).join("")+`<a class="btn" href="${site()}" target="_blank">Магазин</a><button class="btn" id="lo">Выйти</button>`;
+ document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{tab=b.dataset.t;panel()});$("#lo").onclick=async()=>{await api("POST","/api/admin/logout",{}).catch(()=>{});login()}}
+const banTags=b=>b?b.scopes.map(s=>`<span class="tag r">${SC[s]}</span>`).join(" ")+(b.ip?' <span class="tag r">+IP</span>':""):"";
+function banForm(){if(!banT)return"";return `<div class="card"><b>Ограничить: ${esc(banT.name||banT.id.slice(0,8))}</b>
+ <div class="chk"><input type="checkbox" id="b-site"><label for="b-site">Закрыть доступ ко всему сайту</label></div>
+ <div class="chk"><input type="checkbox" id="b-sell"><label for="b-sell">Запретить публиковать и продавать (его объявления скрываются из каталога)</label></div>
+ <div class="chk"><input type="checkbox" id="b-buy"><label for="b-buy">Запретить покупать</label></div>
+ <input id="b-reason" placeholder="Причина (её увидит пользователь при полном бане)">
+ <div class="chk"><input type="checkbox" id="b-ip"><label for="b-ip">Также заблокировать по IP (сложнее обойти, но может задеть других людей из той же сети)</label></div>
+ <div id="b-err" class="err"></div><button class="btn p" id="b-ok">Применить</button> <button class="btn" id="b-no">Отмена</button></div>`}
+function cleanTools(col){return `<div class="card"><b>Удалить старые</b><p class="m">Удаляет объявления, которые опубликованы или обновлены давнее указанного срока.</p><div class="tools">Старше <input type="number" id="cd-${col}" min="1" value="30"> дн. <button class="btn" data-cd="${col}" data-dry="1">Сколько таких?</button><button class="btn d" data-cd="${col}">Удалить</button> <span id="cr-${col}" class="m"></span></div></div>`}
+function panel(){api("GET","/api/admin/data").then(d=>{D=d;draw()}).catch(()=>login())}
+function draw(){nav();const pc=D.fee.feeBps/100,own=id=>D.users.find(u=>u.id==id);let h=banForm();
+ if(tab=="over"){const sellers=new Set(D.products.map(p=>p.owner)).size;
+  h+=`<h2>Обзор</h2><div class="grid"><div><span class="m">Новых жалоб</span><b>${newReports()}</b></div><div><span class="m">Заблокировано</span><b>${D.bans.length}</b></div><div><span class="m">Товаров</span><b>${D.products.length}</b></div><div><span class="m">Продавцов</span><b>${sellers}</b></div><div><span class="m">Проектов</span><b>${D.projects.length}</b></div><div><span class="m">Комиссия</span><b>${pc}%</b></div></div><p class="m">Все изменения сохраняются на сервере (папка data/) и сразу действуют для всех. Посетители увидят их после обновления страницы, открытый магазин сам обновляется раз в 5 секунд.</p>`}
+ if(tab=="rep")h+=`<h2>Жалобы</h2>`+(D.reports.map(r=>{const list=r.kind=="products"?D.products:D.projects,alive=list.some(x=>x.id==r.target),o=own(r.owner);
+  return `<div class="card"><div class="row"><span><b>${esc(r.title||"без названия")}</b> <span class="tag">${r.kind=="products"?"товар":"проект"}</span> <span class="tag ${r.status=="new"?"y":""}">${r.status=="new"?"новая":"закрыта"}</span>${alive?"":' <span class="tag">объявление удалено</span>'}</span><span class="m">${when(r.at)}</span></div>
+  <div class="m">Автор: ${esc(r.ownerName||"аноним")} ${banTags(o?.ban)}</div><p style="white-space:pre-wrap;margin:8px 0">${esc(r.reason)}</p>
+  <div class="row"><span class="m">от ${esc(r.from.slice(0,8))}</span><span>${alive?`<button class="btn d" data-rd="${r.id}">Удалить объявление</button> `:""}<button class="btn d" data-rb="${r.owner}">Ограничить автора</button> <button class="btn" data-rs="${r.id}" data-st="${r.status=="new"?"done":"new"}">${r.status=="new"?"Закрыть":"Открыть снова"}</button> <button class="btn" data-rx="${r.id}">Убрать</button></span></div></div>`}).join("")||'<p class="m">Жалоб нет.</p>');
+ if(tab=="usr")h+=`<h2>Пользователи</h2><p class="m">Пользователь опознаётся по браузеру. Если он очистит данные сайта, получит новый номер, поэтому для серьёзных нарушителей отмечайте «ещё и по IP».</p>`+(D.users.map(u=>`<div class="card row"><span><b>${esc(u.name||"без имени")}</b> <span class="m">${esc(u.id.slice(0,8))}</span> ${banTags(u.ban)}<div class="m">товаров: ${u.products} · проектов: ${u.projects} · жалоб: ${u.reports} · был: ${when(u.last)}${u.ip?" · "+esc(u.ip):""}</div>${u.ban?.reason?`<div class="m">Причина: ${esc(u.ban.reason)}</div>`:""}</span><span>${u.ban?`<button class="btn" data-ub="${u.id}">Снять ограничения</button> `:""}<button class="btn d" data-rb="${u.id}">${u.ban?"Изменить":"Ограничить"}</button></span></div>`).join("")||'<p class="m">Пока никого нет.</p>');
+ if(tab=="prod")h+=`<h2>Товары</h2>${cleanTools("products")}`+(D.products.map(p=>`<div class="card row"><span><b>${esc(p.n)}</b> · ${usd(p.pr)}<div class="m">${esc(p.o||"аноним")} · опубликован ${age(p.at)} назад ${banTags(own(p.owner)?.ban)}</div></span><span><button class="btn" data-ep="${p.id}">Изменить цену</button> <button class="btn d" data-dp="${p.id}">Удалить</button></span></div>`).join("")||'<p class="m">Товаров нет.</p>');
+ if(tab=="proj")h+=`<h2>Проекты редактора</h2>${cleanTools("projects")}`+(D.projects.map(p=>`<div class="card row"><span><b>${esc(p.name)}</b> · ${p.price>0?usd(p.price):"бесплатно"}<div class="m">${esc(p.by||"аноним")}${p.filesCount?" · файлов: "+p.filesCount:""} · опубликован ${age(p.at)} назад ${banTags(own(p.owner)?.ban)}</div></span><button class="btn d" data-dj="${p.id}">Удалить</button></div>`).join("")||'<p class="m">Проектов нет.</p>');
+ if(tab=="fee")h+=`<h2>Комиссия платформы: ${pc}%</h2><div class="card"><p class="m">Новая ставка действует только для новых заказов. Каждое изменение записывается в историю.</p><input id="fp" type="number" min="0" max="30" step="0.01" placeholder="Новая ставка, %"><input id="fr" placeholder="Причина изменения"><div id="fe" class="err"></div><button class="btn p" id="fs">Сохранить</button></div><div class="card"><b>История</b><table>${D.fee.history.map(x=>`<tr><td>${when(x.at)}</td><td>${x.bps/100}%</td><td>${esc(x.by)}: ${esc(x.reason)}</td></tr>`).join("")}</table></div>`;
+ $("#app").innerHTML=h;
+ const act=async fn=>{try{await fn();panel()}catch(e){alert(e.message)}},on=(sel,fn)=>document.querySelectorAll(sel).forEach(fn);
+ on("[data-dp]",b=>b.onclick=()=>confirm("Удалить товар?")&&act(()=>api("DELETE","/api/admin/products/"+b.dataset.dp)));
+ on("[data-dj]",b=>b.onclick=()=>confirm("Удалить проект?")&&act(()=>api("DELETE","/api/admin/projects/"+b.dataset.dj)));
+ on("[data-ep]",b=>b.onclick=()=>{const v=prompt("Новая цена, $ (от 0.50)");if(v!==null)act(()=>api("PUT","/api/admin/products/"+b.dataset.ep,{pr:v}))});
+ on("[data-rd]",b=>b.onclick=()=>{const r=D.reports.find(x=>x.id==b.dataset.rd);if(confirm("Удалить объявление и закрыть жалобу?"))act(async()=>{await api("DELETE","/api/admin/"+r.kind+"/"+r.target);await api("POST","/api/admin/reports/"+r.id,{status:"done"})})});
+ on("[data-rs]",b=>b.onclick=()=>act(()=>api("POST","/api/admin/reports/"+b.dataset.rs,{status:b.dataset.st})));
+ on("[data-rx]",b=>b.onclick=()=>confirm("Удалить запись о жалобе?")&&act(()=>api("DELETE","/api/admin/reports/"+b.dataset.rx)));
+ on("[data-ub]",b=>b.onclick=()=>confirm("Снять все ограничения?")&&act(()=>api("DELETE","/api/admin/ban/"+b.dataset.ub)));
+ on("[data-rb]",b=>b.onclick=()=>{const u=own(b.dataset.rb);banT={id:b.dataset.rb,name:u?.name};draw();scrollTo(0,0);const bn=u?.ban;if(bn){["site","sell","buy"].forEach(s=>$("#b-"+s).checked=bn.scopes.includes(s));$("#b-reason").value=bn.reason||"";$("#b-ip").checked=!!bn.ip}});
+ on("[data-cd]",b=>b.onclick=async()=>{const col=b.dataset.cd,days=+$("#cd-"+col).value,out=$("#cr-"+col);
+  try{const n=(await api("POST","/api/admin/cleanup",{collection:col,days,dry:true})).count;out.textContent=n?`Подходит: ${n}`:"Таких нет";
+   if(!b.dataset.dry&&n&&confirm(`Удалить ${n} старше ${days} дн.? Это нельзя отменить.`)){await api("POST","/api/admin/cleanup",{collection:col,days});panel()}}catch(e){out.textContent=e.message}});
+ if($("#b-ok")){$("#b-no").onclick=()=>{banT=null;draw()};$("#b-ok").onclick=async()=>{const scopes=["site","sell","buy"].filter(s=>$("#b-"+s).checked);
+  try{await api("POST","/api/admin/ban",{uid:banT.id,scopes,reason:$("#b-reason").value,alsoIp:$("#b-ip").checked});banT=null;panel()}catch(e){$("#b-err").textContent=e.message}}}
+ if($("#fs"))$("#fs").onclick=async()=>{try{await api("POST","/api/admin/fee",{percent:$("#fp").value,reason:$("#fr").value});panel()}catch(e){$("#fe").textContent=e.message}}}
+api("GET","/api/admin/me").then(j=>{MAIN=j.mainPort||MAIN;j.admin?panel():login()}).catch(()=>login());
+</script></body></html>

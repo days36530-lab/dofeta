@@ -1,0 +1,3 @@
+export const getUserId=()=>{let id=localStorage.getItem('uid');if(!id){id=(crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join(""));localStorage.setItem('uid',id)}return id};
+export async function api(url,options={}){const headers={...(options.headers||{}),'X-User-Id':getUserId()};if(options.body&&!headers['Content-Type'])headers['Content-Type']='application/json';const r=await fetch(url,{...options,headers});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);return j}
+export const money=n=>'$'+Number(n||0).toFixed(2);

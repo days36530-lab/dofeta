@@ -1,0 +1,2 @@
+export const sendJson=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
+export async function readJson(req,limit=1_000_000){let s='';for await(const chunk of req){s+=chunk;if(s.length>limit)throw new Error('Слишком большой запрос');}try{return JSON.parse(s||'{}')}catch{throw new Error('Некорректный JSON')}}

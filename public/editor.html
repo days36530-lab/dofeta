@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>多夫ETA Lab — запускай и публикуй проекты</title>
+<script src="common.js"></script>
+<script src="assets/js/device.js"></script>
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script><link rel="stylesheet" href="assets/css/dofeta-ui.css"><script src="assets/js/ui.js"></script></head><body class="ed">
+<header><b class="logo"><i></i>多夫ETA <small>LAB</small></b><nav><button class="btn on" id="n1">Обзор</button><button class="btn" id="n2">Редактор</button><a class="btn" href="market.html" style="text-decoration:none">Магазин</a><a class="btn" href="pages/my.html" style="text-decoration:none">Мои проекты</a><a class="btn" href="pages/settings.html" style="text-decoration:none">Настройки</a><a class="btn" href="pages/help.html" style="text-decoration:none">Помощь</a></nav></header>
+<main id="app"></main>
+<div id="run"><div class="row"><b id="rt"></b><button class="btn" id="rc">Закрыть</button></div><iframe id="rf" sandbox="allow-scripts"></iframe></div>
+<script src="assets/js/dofeta-run.js"></script>
+<script>
+if(/embed/.test(location.search))document.documentElement.classList.add("emb");
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const START={html:'<h1>Привет, мир!</h1>\n<button id="b">Нажми</button>\n<p id="o"></p>',css:'body{font-family:sans-serif;text-align:center;padding:2rem}\nbutton{padding:.6rem 1.2rem}',js:'let n=0;\nb.onclick=()=>o.textContent="Кликов: "+(++n);'};
+let items=[],db=null,me={id:"local",name:""},ed={id:null,name:"",desc:"",price:0,files:[],...START},tab="html",mode="n1",live=false;
+const inl=(s,fs)=>(fs||[]).reduce((t,f)=>t.split("./"+f.name).join(f.url).split(f.name).join(f.url),s||"");
+const SC="scr"+"ipt";
+const doc=p=>"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>"+inl(p.css,p.files)+"</style></"+"head><"+"body>"+inl(p.html,p.files)+"<"+SC+">try{"+inl(p.js,p.files)+"\n}catch(e){document.body.append(\"Ошибка: \"+e.message)}</"+SC+"></"+"body></"+"html>";
+async function runP(p){
+ try {
+  // Свои локальные проекты запускаем из браузерной копии, остальные берём с сервера.
+  const result = p.html !== undefined ? { project: p } : await window.DofetaRun.runDemo(p.id);
+  $("#rt").textContent=p.name||result.project.name||"Проект";
+  $("#rf").srcdoc=doc(result.project);
+  $("#run").style.display="flex";
+ } catch (error) {
+  alert("Не удалось запустить проект: " + (error.message || "ошибка"));
+ }
+}
+const dl=p=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([doc(p)],{type:"text/html"}));a.download=((p.name||"project").replace(/[^\wа-яё.-]+/gi,"_")||"project")+".html";document.body.append(a);a.click();a.remove()};
+$("#rc").onclick=()=>{$("#run").style.display="none";$("#rf").srcdoc=""};
+const lget=()=>{try{return JSON.parse(localStorage.getItem("lab")||"[]")}catch(e){return[]}};
+const lset=a=>{try{localStorage.setItem("lab",JSON.stringify(a))}catch(e){}};
+const projectKey=id=>{const k="dofeta:project-key:"+id;let v=localStorage.getItem(k);if(!v){const bytes=new Uint8Array(32);crypto.getRandomValues(bytes);v=Array.from(bytes,x=>x.toString(16).padStart(2,"0")).join("");localStorage.setItem(k,v)}return v};
+try{me.name=localStorage.getItem("nm")||""}catch(e){}
+const api=async(m,u,b,extraHeaders={})=>{const r=await fetch(u,{method:m,headers:{"Content-Type":"application/json",...extraHeaders},body:b&&JSON.stringify(b)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j};
+async function load(){items=(await api("GET","/api/projects")).projects;if(mode=="n1")view()}
+async function init(){
+ try{me.id=localStorage.getItem("uid")||(localStorage.setItem("uid",crypto.randomUUID()),localStorage.getItem("uid"))}catch(e){}
+ try{await load();live=true}catch(e){items=lget()}
+ view();setInterval(()=>{if(live&&mode=="n1")load().catch(()=>{})},5000)}
+function nav(m){mode=m;$("#n1").classList.toggle("on",m=="n1");$("#n2").classList.toggle("on",m=="n2");view()}
+$("#n1").onclick=()=>nav("n1");$("#n2").onclick=()=>nav("n2");
+function view(){mode=="n1"?explore():editor()}
+function explore(){
+ $("#app").innerHTML=`<h2>Проекты разработчиков</h2><div class="note">${live?"Каталог общий: проекты видят все, кто открыл этот сервер.":"Сервер недоступен: проекты хранятся только в вашем браузере. Запустите npm start."} Код запускается в изолированной песочнице. Оплата не подключена: платные проекты можно только запускать для пробы.</div><div id="ls"></div>`;
+ const ls=$("#ls");if(!items.length){ls.innerHTML='<p class="m">Пока пусто. Откройте «Редактор» и опубликуйте первый проект.</p>';return}
+ items.forEach(p=>{const mine=!!p.mine,d=document.createElement("div");d.className="card";
+  d.innerHTML=`<div class="row"><b>${esc(p.name)}</b><span class="pr">${p.price>0?"$"+Number(p.price).toFixed(2):"Бесплатно"}</span></div><div>${esc(p.desc)}</div><div class="row" style="margin-top:8px"><span class="m">${esc(p.by||"аноним")}${mine?" · ваш":""}${p.filesCount?" · 📎 "+p.filesCount:""}</span><span><button class="btn p" data-a="run">▶ Запустить</button>${mine?' <button class="btn" data-a="open">Править</button> <button class="btn" data-a="dl">⬇ Скачать</button> <button class="btn" data-a="del">Удалить</button>':' <button class="btn" data-a="rep">Пожаловаться</button>'}</span></div>`;
+  d.querySelector('[data-a=run]').onclick=()=>runP(p);
+  const downloadButton=d.querySelector('[data-a=dl]');if(downloadButton)downloadButton.onclick=async()=>{try{const source=live?await api("GET",`/api/projects/${p.id}/source`,null,{"X-Project-Key":projectKey(p.id)}):p;dl(source)}catch(e){alert(e.message)}};
+  const openButton=d.querySelector('[data-a=open]');if(openButton)openButton.onclick=async()=>{try{const source=live?await api("GET",`/api/projects/${p.id}/source`,null,{"X-Project-Key":projectKey(p.id)}):p;ed={...START,...source,id:p.id};nav("n2")}catch(e){alert(e.message)}};
+  const rp=d.querySelector('[data-a=rep]');if(rp)rp.onclick=()=>askReport("projects",p.id);
+  const x=d.querySelector('[data-a=del]');if(x)x.onclick=async()=>{if(!confirm("Удалить проект?"))return;if(live){await api("DELETE","/api/projects/"+p.id,{editKey:projectKey(p.id)}).catch(e=>alert(e.message));await load()}else{items=items.filter(i=>i.id!=p.id);lset(items);explore()}};
+  ls.append(d)})}
+function editor(){
+ $("#app").innerHTML=`<h2>Редактор</h2><div class="two"><div><input id="en" placeholder="Название проекта" value="${esc(ed.name)}"><p><input id="ed" placeholder="Короткое описание" value="${esc(ed.desc)}"></p><div class="row"><input id="ep" type="number" min="0" step="0.01" style="width:120px" value="${+ed.price||0}"><span class="m">Цена, $ (0 = бесплатно)</span></div><p><input id="eb" placeholder="Ваше имя" value="${esc(me.name)}"></p></div><div><div class="m">Покупатель заплатит ровно эту цену. Комиссия платформы 5% удерживается из вашего дохода: <b id="ec"></b></div></div></div><p>${["html","css","js"].map(t=>`<button class="btn ${t==tab?"on":""}" data-t="${t}">${t.toUpperCase()}</button>`).join(" ")}</p><textarea id="ta" spellcheck="false"></textarea><div class="card" id="fl"></div><p><button class="btn" id="go">▶ Запустить</button> <button class="btn" id="dl">⬇ Скачать</button> <button class="btn p" id="pub">Опубликовать</button> <span id="st" class="m"></span></p><iframe id="pv" sandbox="allow-scripts"></iframe>`;
+ const ta=$("#ta");ta.value=ed[tab];ta.oninput=()=>{ed[tab]=ta.value};
+ ta.onkeydown=e=>{if(e.key=="Tab"){e.preventDefault();document.execCommand("insertText",false,"  ")}};
+ document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{tab=b.dataset.t;editor()});
+ const fee=()=>{const v=+$("#ep").value||0;$("#ec").textContent=`вы получите $${(v-Math.round(v*5)/100).toFixed(2)} из $${v.toFixed(2)}`};
+ $("#ep").oninput=fee;fee();
+ const go=()=>{$("#pv").srcdoc=doc(ed)};$("#go").onclick=go;go();$("#dl").onclick=()=>dl({...ed,name:$("#en").value.trim()||"project"});
+ const fl=$("#fl"),CAP=100*1024,used=()=>(ed.files||[]).reduce((a,f)=>a+f.size,0);
+ const drawF=()=>{fl.innerHTML=`<div class="row"><b>Файлы проекта</b><label class="btn" style="cursor:pointer">＋ Добавить файлы<input id="fi" type="file" multiple hidden></label></div><div class="m">Файлы .html, .css и .js попадают во вкладки HTML, CSS и JS. Остальные (картинки, шрифты, json и т.д.) прикрепляются к проекту и подставляются по имени, например src="logo.png". Лимит ${Math.round(CAP/1024)} КБ на проект, занято ${(used()/1024).toFixed(1)} КБ.</div>`+(ed.files||[]).map((f,i)=>`<div class="row"><span>📎 ${esc(f.name)} <span class="m">${(f.size/1024).toFixed(1)} КБ</span></span><button class="btn" data-rf="${i}">✕</button></div>`).join("");
+  fl.querySelectorAll("[data-rf]").forEach(b=>b.onclick=()=>{ed.files.splice(+b.dataset.rf,1);drawF();go()});
+  $("#fi").onchange=async e=>{const err=[];ed.name=$("#en").value;ed.desc=$("#ed").value;ed.price=$("#ep").value;me.name=$("#eb").value;ed.files=ed.files||[];
+   for(const f of e.target.files){const ext=(f.name.split(".").pop()||"").toLowerCase();
+    if(["html","css","js"].includes(ext)){ed[ext]=await f.text();tab=ext;continue}
+    if(used()-(ed.files.find(z=>z.name==f.name)?.size||0)+f.size>CAP){err.push(f.name+": превышен лимит");continue}
+    const url=await new Promise(r=>{const x=new FileReader();x.onload=()=>r(x.result);x.readAsDataURL(f)});
+    ed.files=ed.files.filter(z=>z.name!=f.name);ed.files.push({name:f.name,url,size:f.size})}
+   if(err.length)alert(err.join("\n"));editor()}};
+ drawF();
+ $("#pub").onclick=async()=>{
+  const name=$("#en").value.trim();if(!name){$("#st").textContent="Введите название";return}
+  me.name=$("#eb").value.trim();try{localStorage.setItem("nm",me.name)}catch(e){}
+  const price=Math.max(0,+$("#ep").value||0),id=ed.id||Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  const editKey=projectKey(id);const p={name,desc:$("#ed").value.trim(),price,html:ed.html,css:ed.css,js:ed.js,files:ed.files||[],owner:me.id,by:me.name||"аноним",at:Date.now(),editKey};
+  try{if(live){await api("POST","/api/projects/"+id,p);await load()}else{items=items.filter(i=>i.id!=id);items.unshift({id,...p});lset(items)}
+   ed.id=id;$("#st").textContent="Опубликовано ✓"}catch(e){$("#st").textContent="Не удалось сохранить: "+(e.message||e.code||"ошибка")}}}
+init();
+window.addEventListener("dofeta:launch-project", async event => {
+ const id = event.detail?.projectId;
+ if (!id) return;
+ try {
+  const result = await window.DofetaRun.runDemo(id);
+  $("#rt").textContent = result.project.name || "Проект";
+  $("#rf").srcdoc = doc(result.project);
+  $("#run").style.display = "flex";
+ } catch (error) { alert("Не удалось открыть проект: " + (error.message || "ошибка")); }
+});
+</script></body></html>
