@@ -5,8 +5,23 @@ const MAX_SOURCE_BYTES = 1024 * 1024;
 const MAX_FILES = config.maxProjectFiles;
 const MAX_FILE_BYTES = config.maxProjectFileBytes;
 const MAX_TOTAL_ASSETS = config.maxProjectTotalBytes;
+const MAX_CONTACT_LINKS = 10;
+const MAX_GALLERY_ITEMS = 12;
+const GALLERY_MIME_BY_EXTENSION = new Map([
+  ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['png', 'image/png'], ['gif', 'image/gif'],
+  ['webp', 'image/webp'], ['mp4', 'video/mp4'], ['webm', 'video/webm']
+]);
 
 function bytes(value) { return Buffer.byteLength(String(value ?? ''), 'utf8'); }
+function validContactUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
 
 export function validateProjectPayload(project) {
   const errors = [];
@@ -46,6 +61,32 @@ export function validateProjectPayload(project) {
     if (size > MAX_FILE_BYTES) errors.push(`ASSET_TOO_LARGE:${filePath}`);
   }
   if (total > MAX_TOTAL_ASSETS) errors.push('ASSETS_TOTAL_TOO_LARGE');
+
+  const contactLinks = project?.contactLinks ?? [];
+  if (!Array.isArray(contactLinks) || contactLinks.length > MAX_CONTACT_LINKS) errors.push('INVALID_CONTACT_LINKS');
+  else for (const link of contactLinks) {
+    if (!link || typeof link.label !== 'string' || !link.label.trim() || link.label.length > 60 || !validContactUrl(link.url)) {
+      errors.push('INVALID_CONTACT_LINK');
+    }
+  }
+
+  const gallery = project?.gallery ?? [];
+  if (!Array.isArray(gallery) || gallery.length > MAX_GALLERY_ITEMS) errors.push('INVALID_PROJECT_GALLERY');
+  else {
+    const galleryPaths = new Set();
+    for (const item of gallery) {
+      const filePath = normalizeProjectPath(item?.path);
+      if (!safeProjectPath(filePath)) { errors.push(`INVALID_GALLERY_PATH:${String(filePath ?? '')}`); continue; }
+      const key = filePath.toLocaleLowerCase('en-US');
+      if (galleryPaths.has(key)) errors.push(`DUPLICATE_GALLERY_ITEM:${filePath}`);
+      galleryPaths.add(key);
+      if (typeof item.caption !== 'string' || item.caption.length > 300) errors.push(`INVALID_GALLERY_CAPTION:${filePath}`);
+      const file = files.find(candidate => normalizeProjectPath(candidate?.path ?? candidate?.name)?.toLocaleLowerCase('en-US') === key);
+      const extension = filePath.split('.').pop()?.toLowerCase();
+      const isBinary = file && file.type !== 'text' && typeof file.content !== 'string';
+      if (!isBinary || !GALLERY_MIME_BY_EXTENSION.has(extension)) errors.push(`INVALID_GALLERY_ASSET:${filePath}`);
+    }
+  }
 
   const fileMap = new Map([...names].map(name => [name, true]));
   const checkReferences = (sourcePath, source) => {

@@ -100,6 +100,68 @@
       if (url) element.setAttribute(name, url);
     }
   };
+  const safeContactUrl = value => {
+    try {
+      const url = new URL(String(value).trim());
+      return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  };
+  const appendProjectInfo = (document, project, files, blobs) => {
+    const links = (Array.isArray(project.contactLinks) ? project.contactLinks : [])
+      .filter(item => item && typeof item.label === 'string' && safeContactUrl(item.url));
+    const gallery = (Array.isArray(project.gallery) ? project.gallery : [])
+      .filter(item => item && typeof item.path === 'string' && files.has(item.path.toLowerCase()));
+    if (!links.length && !gallery.length) return;
+    const section = document.createElement('section');
+    section.setAttribute('aria-label', 'Материалы и контакты проекта');
+    section.style.cssText = 'box-sizing:border-box;border-top:1px solid #d5dbe3;margin:32px auto 0;padding:20px;max-width:1100px;font:inherit;color:inherit';
+    const heading = document.createElement('h2');
+    heading.textContent = 'Материалы и контакты';
+    section.append(heading);
+    if (gallery.length) {
+      const grid = document.createElement('div');
+      grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px';
+      for (const item of gallery) {
+        const file = files.get(item.path.toLowerCase()), mime = V().mime(item.path);
+        const url = blobs.get(item.path.toLowerCase());
+        if (!file || file.type !== 'binary' || !url || !/^(?:image\/(?:jpeg|png|gif|webp)|video\/(?:mp4|webm))$/.test(mime)) continue;
+        const card = document.createElement('figure');
+        card.style.cssText = 'margin:0;min-width:0';
+        const media = document.createElement(mime.startsWith('video/') ? 'video' : 'img');
+        media.src = url;
+        if (media.tagName === 'VIDEO') { media.controls = true; media.preload = 'metadata'; }
+        else media.alt = typeof item.caption === 'string' ? item.caption : '';
+        media.style.cssText = 'display:block;width:100%;max-height:360px;object-fit:contain;background:#f3f4f6';
+        card.append(media);
+        if (typeof item.caption === 'string' && item.caption) {
+          const caption = document.createElement('figcaption');
+          caption.textContent = item.caption;
+          card.append(caption);
+        }
+        grid.append(card);
+      }
+      if (grid.childElementCount) section.append(grid);
+    }
+    if (links.length) {
+      const contactHeading = document.createElement('h3');
+      contactHeading.textContent = 'Связаться';
+      section.append(contactHeading);
+      const list = document.createElement('div');
+      for (const item of links) {
+        const anchor = document.createElement('a');
+        anchor.href = item.url;
+        anchor.textContent = item.label;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.style.cssText = 'display:inline-block;margin:0 12px 8px 0';
+        list.append(anchor);
+      }
+      section.append(list);
+    }
+    document.body.append(section);
+  };
   async function createSite(project) {
     const p = V().migrate(project), entries = p.files || [], blobs = new Map();
     const files = new Map(entries.map(file => [file.path.toLowerCase(), file]));
@@ -152,6 +214,7 @@
         node.removeAttribute('type');
         node.textContent = moduleBundle(entryPath, files, node.textContent).replace(/<\/script/gi, '<\\/script');
       }
+      appendProjectInfo(parsed, p, files, blobs);
       const base = parsed.createElement('base'); base.href = 'https://dofeta.invalid/' + entryPath.split('/').map(encodeURIComponent).join('/');
       parsed.head.prepend(base);
       const bridge = parsed.createElement('script');

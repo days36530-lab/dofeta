@@ -70,16 +70,37 @@ test('validator accepts nested VFS, rejects case-insensitive duplicates and repo
   assert.ok(missing.errors.includes('MISSING_LOCAL_ASSET:site/img/missing.png'));
 });
 
-test('project payload and request limits allow 500 files, 2 MiB per file and 20 MiB total', () => {
+test('project contact links and gallery metadata accept safe links and binary media only', () => {
+  const valid = validateProjectPayload({
+    entry: 'index.html',
+    files: [
+      { path: 'index.html', type: 'text', content: '<h1>Project</h1>' },
+      { path: 'media/cover.webp', type: 'binary', url: 'data:image/webp;base64,aA==', size: 1 },
+      { path: 'media/clip.mp4', type: 'binary', url: 'data:video/mp4;base64,aA==', size: 1 }
+    ],
+    contactLinks: [{ label: 'Telegram', url: 'https://t.me/example' }],
+    gallery: [{ path: 'media/cover.webp', caption: 'Обложка' }, { path: 'media/clip.mp4', caption: 'Видео' }]
+  });
+  assert.equal(valid.valid, true, JSON.stringify(valid.errors));
+  const invalid = validateProjectPayload({
+    files: [{ path: 'media/cover.webp', type: 'binary', url: 'data:image/webp;base64,aA==', size: 1 }],
+    contactLinks: [{ label: 'Unsafe', url: 'javascript:alert(1)' }],
+    gallery: [{ path: 'missing.mp4', caption: 'missing' }]
+  });
+  assert.ok(invalid.errors.includes('INVALID_CONTACT_LINK'));
+  assert.ok(invalid.errors.includes('INVALID_GALLERY_ASSET:missing.mp4'));
+});
+
+test('project payload and request limits allow 500 files, 10 MiB per file and 20 MiB total', () => {
   assert.equal(config.maxProjectFiles, 500);
-  assert.equal(config.maxProjectFileBytes, 2 * 1024 * 1024);
+  assert.equal(config.maxProjectFileBytes, 10 * 1024 * 1024);
   assert.equal(config.maxProjectTotalBytes, 20 * 1024 * 1024);
   assert.equal(config.maxProjectBodyBytes, 30 * 1024 * 1024);
   const tooLargeFile = validateProjectPayload({
     entry: 'index.html',
     files: [
       { path: 'index.html', type: 'text', content: '<h1>Hi</h1>' },
-      { path: 'large.txt', type: 'text', content: 'x'.repeat(2 * 1024 * 1024 + 1) }
+      { path: 'large.txt', type: 'text', content: 'x'.repeat(10 * 1024 * 1024 + 1) }
     ]
   });
   assert.ok(tooLargeFile.errors.includes('ASSET_TOO_LARGE:large.txt'));

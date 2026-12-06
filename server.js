@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "./config/index.js";
 import { allowRate } from "./src/lib/rateLimit.js";
 import { validateProjectPayload } from "./src/security/projectValidator.js";
+import { safeProjectPath } from "./src/lib/projectPaths.js";
 import { clientIp } from "./src/lib/clientIp.js";
 import { filterCatalog } from "./src/lib/catalog.js";
 import { resolveAdminPassword, verifyAdminPassword } from "./src/lib/adminSecret.js";
@@ -762,7 +763,55 @@ const mainServer = http.createServer(async (req, res) => {
       const files = (project.files || []).map(f => f.path
         ? { path: String(f.path), type: f.type === "text" || typeof f.content === "string" ? "text" : "binary", ...(f.type === "text" || typeof f.content === "string" ? { content: String(f.content || "") } : { url: String(f.url || "") }), size: Number(f.size) || 0 }
         : { name: String(f.name), url: String(f.url) });
-      return send(res, 200, { mode: "browser-demo", project: { id: project.id, name: project.name, entry: project.entry, html: String(project.html || ""), css: String(project.css || ""), js: String(project.js || ""), files } });
+      return send(res, 200, { mode: "browser-demo", project: { id: project.id, name: project.name, entry: project.entry, html: String(project.html || ""), css: String(project.css || ""), js: String(project.js || ""), files, contactLinks: project.contactLinks || [], gallery: project.gallery || [] } });
+    }
+
+    const projectMediaMatch = p.match(/^\/api\/projects\/([\w-]+)\/media$/);
+    if (projectMediaMatch && req.method === "GET") {
+      if (!allowRate(`project-media:${ip}`, 120)) return send(res, 429, { error: "RATE_LIMIT" });
+      const project = db.projects.find(x => x.id === projectMediaMatch[1]);
+      if (!project || (hiddenOwners().has(ownerOf(project)) && ownerOf(project) !== uid)) return send(res, 404, { error: "PROJECT_NOT_FOUND" });
+      const requestedPath = url.searchParams.get("path") || "";
+      if (!safeProjectPath(requestedPath)) return send(res, 400, { error: "INVALID_MEDIA_PATH" });
+      const key = requestedPath.toLocaleLowerCase("en-US");
+      const galleryItem = (Array.isArray(project.gallery) ? project.gallery : []).find(item => String(item?.path || "").toLocaleLowerCase("en-US") === key);
+      const file = (Array.isArray(project.files) ? project.files : []).find(item => String(item?.path || "").toLocaleLowerCase("en-US") === key);
+      const extension = requestedPath.split(".").pop().toLowerCase();
+      const mediaTypes = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", mp4: "video/mp4", webm: "video/webm" };
+      const encoded = String(file?.url || "").match(/^data:[^;,]+;base64,([A-Za-z0-9+/]+={0,2})$/)?.[1];
+      if (!galleryItem || !file || file.type === "text" || typeof file.content === "string" || !mediaTypes[extension] || !encoded) {
+        return send(res, 404, { error: "MEDIA_NOT_FOUND" });
+      }
+      const bytes = Buffer.from(encoded, "base64");
+      if (!bytes.length || bytes.length > config.maxProjectFileBytes) return send(res, 404, { error: "MEDIA_NOT_FOUND" });
+      const headers = {
+        "Content-Type": mediaTypes[extension],
+        "Content-Length": bytes.length,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+      };
+      const range = req.headers.range;
+      if (range) {
+        const match = range.match(/^bytes=(\d*)-(\d*)$/);
+        if (!match || (!match[1] && !match[2])) {
+          res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+          return res.end();
+        }
+        let start = match[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match[2]));
+        let end = match[2] ? Number(match[2]) : bytes.length - 1;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= bytes.length) {
+          res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+          return res.end();
+        }
+        end = Math.min(end, bytes.length - 1);
+        const slice = bytes.subarray(start, end + 1);
+        res.writeHead(206, { ...headers, "Content-Length": slice.length, "Content-Range": `bytes ${start}-${end}/${bytes.length}` });
+        return res.end(slice);
+      }
+      res.writeHead(200, headers);
+      return res.end(bytes);
     }
 
     const m = p.match(/^\/api\/(projects|products)(?:\/([\w-]+))?$/);
@@ -779,7 +828,9 @@ const mainServer = http.createServer(async (req, res) => {
           id: "project-" + project.id, sourceId: project.id, sourceType: "project",
           n: project.name, d: project.desc || "Проект, опубликованный из редактора",
           pr: Math.max(0, Number(project.price) || 0), l: "HTML / CSS / JS", multi: false, max: 1,
-          v: "", demo: "", o: project.authorUserId ? projectProfiles.get(String(project.authorUserId)) || "Анонимный продавец" : project.by || "аноним", mine: ownerOf(project) === uid, at: project.at || 0
+          v: "", demo: "", o: project.authorUserId ? projectProfiles.get(String(project.authorUserId)) || "Анонимный продавец" : project.by || "аноним", mine: ownerOf(project) === uid, at: project.at || 0,
+          contactLinks: Array.isArray(project.contactLinks) ? project.contactLinks : [],
+          gallery: Array.isArray(project.gallery) ? project.gallery : []
         });
       }
       if (req.method === "GET" && !id) {
@@ -842,6 +893,18 @@ const mainServer = http.createServer(async (req, res) => {
             entry: String(b.entry).replaceAll("\\", "/"),
             files: b.files.map(file => file?.path ? { ...file, path: String(file.path).replaceAll("\\", "/") } : file)
           } : b;
+          if (Array.isArray(projectPayload.contactLinks)) {
+            projectPayload.contactLinks = projectPayload.contactLinks.map(link => ({
+              label: String(link?.label || "").trim(),
+              url: String(link?.url || "").trim()
+            }));
+          }
+          if (Array.isArray(projectPayload.gallery)) {
+            projectPayload.gallery = projectPayload.gallery.map(item => ({
+              path: String(item?.path || "").replaceAll("\\", "/"),
+              caption: String(item?.caption || "")
+            }));
+          }
           const validation = validateProjectPayload(projectPayload);
           if (!validation.valid) return send(res, 400, { error: "PROJECT_VALIDATION_FAILED", details: validation.errors });
           const authorUserId = old?.authorUserId || projectAccount?.id;

@@ -370,7 +370,8 @@ window.DofUI={esc,api,ls,theme,money:n=>'$'+Number(n||0).toFixed(2)}})();
   window.DofetaAuth = { mount, request };
 })();
 </script><script>(() => {
-  const MAX_FILES = 500, MAX_FILE_BYTES = 2 * 1024 * 1024, MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+  const MAX_FILES = 500, MAX_FILE_BYTES = 10 * 1024 * 1024, MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+  const MEDIA_MIME = Object.freeze({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm' });
   const TEXT_EXT = /\.(?:html?|css|m?js|json|txt|xml|svg|md|webmanifest|csv|ya?ml|toml|ini|sh|py|ts|jsx|tsx)$/i;
   const ignored = name => name.split('/').some(part => ['.git', 'node_modules', '.ds_store', 'thumbs.db', 'desktop.ini'].includes(part.toLowerCase()));
   const safePath = value => {
@@ -398,7 +399,7 @@ window.DofUI={esc,api,ls,theme,money:n=>'$'+Number(n||0).toFixed(2)}})();
     html: 'text/html;charset=utf-8', htm: 'text/html;charset=utf-8',
     css: 'text/css;charset=utf-8', js: 'text/javascript;charset=utf-8', mjs: 'text/javascript;charset=utf-8',
     json: 'application/json;charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg',
-    jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon',
+    jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm', ico: 'image/x-icon',
     woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf'
   })[ext(name)] || 'application/octet-stream';
   const legacyDocument = (html, hasCss, hasJs) => {
@@ -466,7 +467,7 @@ window.DofUI={esc,api,ls,theme,money:n=>'$'+Number(n||0).toFixed(2)}})();
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return Promise.resolve(bytes);
   }
-  window.DofetaVfs = { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, TEXT_EXT, ignored, safePath, resolvePath, mime, emptyProject, migrate, textFile, readFile };
+  window.DofetaVfs = { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, MEDIA_MIME, TEXT_EXT, ignored, safePath, resolvePath, mime, emptyProject, migrate, textFile, readFile };
 })();
 </script><script>(() => {
   const encoder = new TextEncoder();
@@ -609,6 +610,68 @@ window.DofUI={esc,api,ls,theme,money:n=>'$'+Number(n||0).toFixed(2)}})();
       if (url) element.setAttribute(name, url);
     }
   };
+  const safeContactUrl = value => {
+    try {
+      const url = new URL(String(value).trim());
+      return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  };
+  const appendProjectInfo = (document, project, files, blobs) => {
+    const links = (Array.isArray(project.contactLinks) ? project.contactLinks : [])
+      .filter(item => item && typeof item.label === 'string' && safeContactUrl(item.url));
+    const gallery = (Array.isArray(project.gallery) ? project.gallery : [])
+      .filter(item => item && typeof item.path === 'string' && files.has(item.path.toLowerCase()));
+    if (!links.length && !gallery.length) return;
+    const section = document.createElement('section');
+    section.setAttribute('aria-label', 'Материалы и контакты проекта');
+    section.style.cssText = 'box-sizing:border-box;border-top:1px solid #d5dbe3;margin:32px auto 0;padding:20px;max-width:1100px;font:inherit;color:inherit';
+    const heading = document.createElement('h2');
+    heading.textContent = 'Материалы и контакты';
+    section.append(heading);
+    if (gallery.length) {
+      const grid = document.createElement('div');
+      grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px';
+      for (const item of gallery) {
+        const file = files.get(item.path.toLowerCase()), mime = V().mime(item.path);
+        const url = blobs.get(item.path.toLowerCase());
+        if (!file || file.type !== 'binary' || !url || !/^(?:image\/(?:jpeg|png|gif|webp)|video\/(?:mp4|webm))$/.test(mime)) continue;
+        const card = document.createElement('figure');
+        card.style.cssText = 'margin:0;min-width:0';
+        const media = document.createElement(mime.startsWith('video/') ? 'video' : 'img');
+        media.src = url;
+        if (media.tagName === 'VIDEO') { media.controls = true; media.preload = 'metadata'; }
+        else media.alt = typeof item.caption === 'string' ? item.caption : '';
+        media.style.cssText = 'display:block;width:100%;max-height:360px;object-fit:contain;background:#f3f4f6';
+        card.append(media);
+        if (typeof item.caption === 'string' && item.caption) {
+          const caption = document.createElement('figcaption');
+          caption.textContent = item.caption;
+          card.append(caption);
+        }
+        grid.append(card);
+      }
+      if (grid.childElementCount) section.append(grid);
+    }
+    if (links.length) {
+      const contactHeading = document.createElement('h3');
+      contactHeading.textContent = 'Связаться';
+      section.append(contactHeading);
+      const list = document.createElement('div');
+      for (const item of links) {
+        const anchor = document.createElement('a');
+        anchor.href = item.url;
+        anchor.textContent = item.label;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.style.cssText = 'display:inline-block;margin:0 12px 8px 0';
+        list.append(anchor);
+      }
+      section.append(list);
+    }
+    document.body.append(section);
+  };
   async function createSite(project) {
     const p = V().migrate(project), entries = p.files || [], blobs = new Map();
     const files = new Map(entries.map(file => [file.path.toLowerCase(), file]));
@@ -661,6 +724,7 @@ window.DofUI={esc,api,ls,theme,money:n=>'$'+Number(n||0).toFixed(2)}})();
         node.removeAttribute('type');
         node.textContent = moduleBundle(entryPath, files, node.textContent).replace(/<\/script/gi, '<\\/script');
       }
+      appendProjectInfo(parsed, p, files, blobs);
       const base = parsed.createElement('base'); base.href = 'https://dofeta.invalid/' + entryPath.split('/').map(encodeURIComponent).join('/');
       parsed.head.prepend(base);
       const bridge = parsed.createElement('script');

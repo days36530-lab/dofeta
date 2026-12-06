@@ -172,8 +172,10 @@ test('browser demo: returns only html/css/js and assets, hides owner and keys, 4
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.mode, 'browser-demo');
-  assert.deepEqual(Object.keys(body.project).sort(), ['css', 'files', 'html', 'id', 'js', 'name']);
+  assert.deepEqual(Object.keys(body.project).sort(), ['contactLinks', 'css', 'files', 'gallery', 'html', 'id', 'js', 'name']);
   assert.deepEqual(body.project.files, [{ name: 'a.png', url: 'data:image/png;base64,iVBORw0KGgo=' }]);
+  assert.deepEqual(body.project.contactLinks, []);
+  assert.deepEqual(body.project.gallery, []);
   assert.equal(JSON.stringify(body).includes('private-description'), false);
   assert.equal((await api(srv, B, 'GET', '/api/projects/no-such-project/demo')).status, 404);
 });
@@ -203,6 +205,46 @@ test('projects: publishes and serves nested VFS files and entry page', async () 
   assert.equal(preview.project.entry, 'site/index.html');
   assert.ok(preview.project.files.some(file => file.path === 'site/css/style.css'));
   assert.equal('owner' in preview.project, false);
+});
+
+test('project contacts and gallery publish safely and media supports byte ranges', async () => {
+  const projectWithMedia = {
+    ...project,
+    entry: 'index.html',
+    files: [
+      { path: 'index.html', type: 'text', content: '<h1>Media project</h1>' },
+      { path: 'media/cover.jpg', type: 'binary', url: 'data:image/jpeg;base64,QUJDRA==', size: 4 }
+    ],
+    contactLinks: [{ label: 'Telegram', url: 'https://t.me/example' }],
+    gallery: [{ path: 'media/cover.jpg', caption: 'Обложка' }]
+  };
+  assert.equal((await api(srv, A, 'POST', '/api/projects/project-media', projectWithMedia)).status, 200);
+  const listing = await api(srv, B, 'GET', '/api/products/project-project-media');
+  assert.equal(listing.status, 200);
+  const item = await listing.json();
+  assert.deepEqual(item.contactLinks, projectWithMedia.contactLinks);
+  assert.deepEqual(item.gallery, projectWithMedia.gallery);
+  const media = await fetch(srv.base + '/api/projects/project-media/media?path=media%2Fcover.jpg', { headers: { 'X-User-Id': B } });
+  assert.equal(media.status, 200);
+  assert.equal(media.headers.get('content-type'), 'image/jpeg');
+  assert.equal(Buffer.from(await media.arrayBuffer()).toString(), 'ABCD');
+  const range = await fetch(srv.base + '/api/projects/project-media/media?path=media%2Fcover.jpg', {
+    headers: { 'X-User-Id': B, Range: 'bytes=1-2' }
+  });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('content-range'), 'bytes 1-2/4');
+  assert.equal(Buffer.from(await range.arrayBuffer()).toString(), 'BC');
+  assert.equal((await fetch(srv.base + '/api/projects/project-media/media?path=..%2Fsecret.jpg')).status, 400);
+  assert.equal((await fetch(srv.base + '/api/projects/project-media/media?path=index.html')).status, 404);
+  const demo = await api(srv, B, 'GET', '/api/projects/project-media/demo');
+  const demoProject = (await demo.json()).project;
+  assert.deepEqual(demoProject.gallery, projectWithMedia.gallery);
+  assert.deepEqual(demoProject.contactLinks, projectWithMedia.contactLinks);
+  const unsafe = await api(srv, A, 'POST', '/api/projects/unsafe-contact', {
+    ...projectWithMedia, contactLinks: [{ label: 'Unsafe', url: 'javascript:alert(1)' }]
+  });
+  assert.equal(unsafe.status, 400);
+  assert.ok((await unsafe.json()).details.includes('INVALID_CONTACT_LINK'));
 });
 
 test('guest projects cannot forge private phone-profile identity fields', async () => {

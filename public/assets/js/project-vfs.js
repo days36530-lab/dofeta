@@ -1,5 +1,6 @@
 (() => {
-  const MAX_FILES = 500, MAX_FILE_BYTES = 2 * 1024 * 1024, MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+  const MAX_FILES = 500, MAX_FILE_BYTES = 10 * 1024 * 1024, MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+  const MEDIA_MIME = Object.freeze({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm' });
   const TEXT_EXT = /\.(?:html?|css|m?js|json|txt|xml|svg|md|webmanifest|csv|ya?ml|toml|ini|sh|py|ts|jsx|tsx)$/i;
   const ignored = name => name.split('/').some(part => ['.git', 'node_modules', '.ds_store', 'thumbs.db', 'desktop.ini'].includes(part.toLowerCase()));
   const safePath = value => {
@@ -27,7 +28,7 @@
     html: 'text/html;charset=utf-8', htm: 'text/html;charset=utf-8',
     css: 'text/css;charset=utf-8', js: 'text/javascript;charset=utf-8', mjs: 'text/javascript;charset=utf-8',
     json: 'application/json;charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg',
-    jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon',
+    jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm', ico: 'image/x-icon',
     woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf'
   })[ext(name)] || 'application/octet-stream';
   const legacyDocument = (html, hasCss, hasJs) => {
@@ -95,5 +96,5 @@
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return Promise.resolve(bytes);
   }
-  window.DofetaVfs = { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, TEXT_EXT, ignored, safePath, resolvePath, mime, emptyProject, migrate, textFile, readFile };
+  window.DofetaVfs = { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, MEDIA_MIME, TEXT_EXT, ignored, safePath, resolvePath, mime, emptyProject, migrate, textFile, readFile };
 })();
